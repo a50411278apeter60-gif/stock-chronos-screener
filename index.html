@@ -113,7 +113,8 @@
         <select id="scope">
           <option value="40">상위 40종목 (빠른 확인)</option>
           <option value="200">상위 200종목</option>
-          <option value="200" selected>상위 200종목</option>
+          <option value="40" selected>상위 40종목</option>
+          <option value="200">상위 200종목</option>
           <option value="500">상위 500종목</option>
           <option value="1000">상위 1,000종목</option>
           <option value="0">전체 종목</option>
@@ -171,7 +172,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.25";
+const BUILD = "2026-12-25.26";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -275,12 +276,14 @@ function pickProxy(exclude) {
   }
   if (!cands.length) return null;
   // 실제로 성공한 프록시만 우선 사용한다. 죽은 프록시에 부하를 나눠주면 매 요청이 타임아웃만 기다린다.
-  const healthy = cands.filter((p) => { const st = pstate(p.name); return st.ok > 0 && st.fail === 0; });
-  const pool = healthy.length ? healthy : cands;
-  let best = null, bestLoad = 1e9;
+  // 성공 이력이 있거나 아직 시도하지 않은 프록시를 후보로 둔다(한 번 실패한 프록시는 뒤로).
+  const usable = cands.filter((p) => { const st = pstate(p.name); return st.ok > 0 || st.fail === 0; });
+  const pool = usable.length ? usable : cands;
+  let best = null, bestScore = 1e9;
   for (const p of pool) {
     const st = pstate(p.name);
-    if (st.inflight < bestLoad) { best = p; bestLoad = st.inflight; }
+    const score = st.inflight + (st.ok > 0 ? 0 : 0.5);
+    if (score < bestScore) { best = p; bestScore = score; }
   }
   return best;
 }
@@ -504,8 +507,13 @@ async function fetchCloses(code, market, baseDate) {
   const baseStr = ymd(baseDate);
   // 기준일 이전 데이터만 사용(미래 봉이 섞이지 않도록)
   const cut = (arr) => arr.filter((x) => x.d <= baseStr);
-  if (have && stored.fresh && Date.now() - stored.t < 12 * 3600 * 1000 && have.length > 120 && have[have.length - 1].d >= baseStr.slice(0, 8)) {
-    const out = cut(have); CLOSE_CACHE.set(ck, out); return out;
+  {
+    const upto = have ? cut(have) : [];
+    const lastD = upto.length ? upto[upto.length - 1].d : "";
+    const cutoff = ymd(new Date(baseDate.getTime() - 10 * 86400000));
+    if (upto.length > 120 && lastD && lastD >= cutoff && Date.now() - stored.t < 7 * 86400000) {
+      CLOSE_CACHE.set(ck, upto); return upto;   // 지난 봉은 바뀌지 않으므로 7일간 재사용
+    }
   }
   const got = await fetchClosesRaw(code, market, baseDate, have);
   CLOSE_CACHE.set(ck, cut(got));
@@ -859,7 +867,7 @@ async function prefetchAll() {
   const dv = $("baseDate").value;
   if (!dv) return;
   const base = new Date(dv + "T00:00:00");
-  const head = uni.slice(0, 8);
+  const head = uni.slice(0, 40);
   let idx = 0, done = 0;
   const workers = Array.from({ length: 4 }, async () => {
     while (idx < head.length && !ST.running && !ST.prefetchStop) {
@@ -871,6 +879,7 @@ async function prefetchAll() {
   });
   await Promise.all(workers);
   log(`미리 받기 완료 · ${done}종목 저장 (다음 스캔은 즉시)`, "ok");
+  const hs = $("hintState"); if (hs && !ST.running) hs.textContent = `캐시 ${done}종목 준비됨 · 스캔 시작을 누르면 바로 예측합니다`;
 }
 setTimeout(prefetchAll, 3000);
 
