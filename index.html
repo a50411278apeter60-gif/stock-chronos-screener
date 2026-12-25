@@ -170,7 +170,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.27";
+const BUILD = "2026-12-25.28";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -816,6 +816,7 @@ async function scan() {
           await yieldUI();
         } catch (e) {
           ST.fail++;
+          if (!ST.predErrShown) { ST.predErrShown = 1; log(`예측 오류 예: ${s && s.name} · ${e && e.message ? e.message : e} · 봉 ${s && s.closes ? s.closes.length : 0}`, "err"); }
           bumpStats();
         }
       }
