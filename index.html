@@ -171,7 +171,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.23";
+const BUILD = "2026-12-25.24";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -265,12 +265,21 @@ function totalRatePerMin() {
 function pstate(n) { return PS[n] || (PS[n] = { inflight: 0, cool: 0, ok: 0, fail: 0 }); }
 function pickProxy(exclude) {
   const now = Date.now();
-  let best = null, bestLoad = 1e9;
+  const cands = [];
   for (const p of PROXIES) {
     if (exclude && exclude.has(p.name)) continue;
     const st = pstate(p.name);
     if (st.cool > now) continue;
     if (st.inflight >= (PROXY_LIMITS[p.name] || PROXY_LIMIT)) continue;
+    cands.push(p);
+  }
+  if (!cands.length) return null;
+  // 실제로 성공한 프록시만 우선 사용한다. 죽은 프록시에 부하를 나눠주면 매 요청이 타임아웃만 기다린다.
+  const healthy = cands.filter((p) => { const st = pstate(p.name); return st.ok > 0 && st.fail === 0; });
+  const pool = healthy.length ? healthy : cands;
+  let best = null, bestLoad = 1e9;
+  for (const p of pool) {
+    const st = pstate(p.name);
     if (st.inflight < bestLoad) { best = p; bestLoad = st.inflight; }
   }
   return best;
@@ -301,7 +310,7 @@ async function viaProxy(p, url, timeoutMs) {
     const txt = await res.text();
     const d = pickJson(txt);
     if (d == null) { st.fail++; throw new Error(p.name + " 형식 오류"); }
-    st.ok++; st.netFail = 0;
+    st.ok++; st.fail = 0; st.netFail = 0;
     return d;
   } catch (e) {
     if (e && e.name !== "AbortError" && /Failed to fetch|NetworkError|Load failed/i.test(e.message || "")) {
@@ -342,7 +351,7 @@ async function fetchText(url, timeoutMs) {
       if (!res.ok) throw new Error(p.name + " " + res.status);
       const txt = await res.text();
       if (!txt || txt.length < 50) throw new Error(p.name + " 빈 응답");
-      st.ok++; return txt;
+      st.ok++; st.fail = 0; return txt;
     } catch (e) {
       lastErr = (e && (e.name === "AbortError" ? p.name + " 시간초과" : e.message)) || String(e);
       LAST_ERR = lastErr;
