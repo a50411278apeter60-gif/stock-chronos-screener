@@ -171,7 +171,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.22";
+const BUILD = "2026-12-25.23";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -352,7 +352,7 @@ async function fetchText(url, timeoutMs) {
 }
 // jina는 IP당 분당 20회다. 전역으로 호출 간격을 벌려 429를 원천 차단한다.
 let JINA_NEXT = 0;
-function resetJinaSlots() { JINA_NEXT = 0; JINA_LAST = 0; }
+function resetJinaSlots() { JINA_NEXT = 0; }
 async function jinaSlot() {
   const gap = 3400;
   const now = Date.now();
