@@ -170,7 +170,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.04";
+const BUILD = "2026-12-25.05";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -239,7 +239,7 @@ function pickJson(text) {
   return null;
 }
 // 프록시 3개에 동시에 던져 가장 먼저 성공한 응답을 쓴다(순차 대기 없음).
-const RACE = 3;
+const RACE = 4;
 async function fetchJson(url, timeoutMs) {
   const order = proxyOrder();
   const groups = [];
@@ -303,11 +303,26 @@ function ymd(d) {
   const p = (n) => String(n).padStart(2, "0");
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
 }
+function cacheGetCloses(ck) {
+  try {
+    const raw = localStorage.getItem("sc_" + ck);
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    if (!o || Date.now() - o.t > 12 * 3600 * 1000) return null;
+    return o.v;
+  } catch (e) { return null; }
+}
+function cachePutCloses(ck, v) {
+  try { localStorage.setItem("sc_" + ck, JSON.stringify({ t: Date.now(), v })); } catch (e) {}
+}
 async function fetchCloses(code, market, baseDate) {
   const ck = code + "|" + ymd(baseDate);
   if (CLOSE_CACHE.has(ck)) return CLOSE_CACHE.get(ck);
+  const disk = cacheGetCloses(ck);
+  if (disk) { CLOSE_CACHE.set(ck, disk); return disk; }
   const got = await fetchClosesRaw(code, market, baseDate);
   CLOSE_CACHE.set(ck, got);
+  cachePutCloses(ck, got);
   return got;
 }
 async function fetchClosesRaw(code, market, baseDate) {
@@ -428,7 +443,7 @@ const ST = {
   results: [], t0: 0,
 };
 const BATCH = 40;        // 사용자 요청: 40개씩 묶어 병렬 처리
-let FETCH_CONC = 16;     // 배치 안에서 동시에 받는 데이터 요청 수
+let FETCH_CONC = 24;     // 배치 안에서 동시에 받는 데이터 요청 수
 const CLOSE_CACHE = new Map();   // code|기준일 → closes (같은 세션 재스캔은 즉시)
 
 function setState(text, pct) {
@@ -588,19 +603,25 @@ $("segMarket").addEventListener("click", (e) => {
   log(`시장 선택: ${ST.market}`, "mut");
 });
 
+// 화면 준비 후 조용히 미리 받아 두기: 모델 + 종목 목록 → 시작 버튼이 즉시 반응
+setTimeout(() => {
+  ensureSession(() => {}).catch(() => {});
+  try { loadUniverse(ST.market || "KOSPI", Number($("scope").value) || 500, () => {}).catch(() => {}); } catch (e) {}
+}, 900);
+
 $("btnStart").addEventListener("click", () => {
   const d = $("baseDate").value;
   if (!d) { alert("기준일을 선택하세요."); return; }
   ST.baseDate = new Date(d + "T00:00:00");
   ST.threshold = Number($("threshold").value) || 0;
   ST.scope = Number($("scope").value) || 0;
-  FETCH_CONC = Number($("conc").value) || 16;
+  FETCH_CONC = Number($("conc").value) || 24;
   if (ST.threshold <= -50 || ST.threshold > 100) { alert("목표 상승률을 -50~100 사이로 넣어 주세요."); return; }
   scan();
 });
 $("btnStop").addEventListener("click", () => { ST.stop = true; log("중지 요청…", "warn"); });
 $("baseDate").addEventListener("change", syncTargetLabel);
-$("conc").addEventListener("change", () => { FETCH_CONC = Number($("conc").value) || 16; log(`동시 요청 ${FETCH_CONC}개`, "mut"); });
+$("conc").addEventListener("change", () => { FETCH_CONC = Number($("conc").value) || 24; log(`동시 요청 ${FETCH_CONC}개`, "mut"); });
 $("onlyPass").addEventListener("change", renderResults);
 $("btnCsv").addEventListener("click", () => {
   const rows = ST.results.slice().sort((a, b) => b.pct - a.pct);
