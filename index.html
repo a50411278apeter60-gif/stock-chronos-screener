@@ -169,7 +169,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.14";
+const BUILD = "2026-12-25.15";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -242,6 +242,24 @@ const PROXY_LIMIT = 3;        // 기본 프록시 동시 요청 상한
 const PROXY_LIMITS = { jina: 16 };   // jina는 10개 동시 요청이 모두 성공함
 const PROXY_COOL = 8000;      // 429/5xx 뒤 쉬는 시간(ms)
 const PS = {};
+// 프록시별 분당 허용량(관측값). 토큰이 없으면 기다렸다가 보낸다 → 429 폭주 제거
+const PROXY_RATE = { jina: 18, allorigins: 16, "allorigins-get": 16, codetabs: 6,
+  "cors-eu": 6, whateverorigin: 6, thingproxy: 6, isomorphic: 6, workersdev: 6, corsproxy: 6, corslol: 6 };
+const BUCKETS = {};
+function bucket(name) {
+  const rate = PROXY_RATE[name] || 6;
+  return BUCKETS[name] || (BUCKETS[name] = { rate, tokens: rate, last: Date.now() });
+}
+function waitForToken(name) {
+  const b = bucket(name), now = Date.now();
+  b.tokens = Math.min(b.rate, b.tokens + ((now - b.last) / 60000) * b.rate);
+  b.last = now;
+  if (b.tokens >= 1) { b.tokens -= 1; return 0; }
+  return Math.ceil(((1 - b.tokens) / b.rate) * 60000);
+}
+function totalRatePerMin() {
+  return Object.keys(PROXY_RATE).reduce((a, k) => a + (PS[k] && PS[k].cool > Date.now() ? 0 : PROXY_RATE[k]), 0);
+}
 function pstate(n) { return PS[n] || (PS[n] = { inflight: 0, cool: 0, ok: 0, fail: 0 }); }
 function pickProxy(exclude) {
   const now = Date.now();
@@ -306,7 +324,8 @@ async function fetchText(url, timeoutMs) {
   for (let attempt = 0; attempt < 6; attempt++) {
     const p = pickProxy(null);
     if (!p) { await sleep(500 + attempt * 400); continue; }
-    if (p.name === "jina") await rlGate();
+    const wait = waitForToken(p.name);
+    if (wait > 0) { await sleep(Math.min(wait, 3000)); continue; }
     const st = pstate(p.name); st.inflight++;
     const ctrl = new AbortController();
     const to = setTimeout(() => ctrl.abort(), Math.max(timeoutMs || 0, 20000));
@@ -352,7 +371,48 @@ async function fetchJson(url, timeoutMs) {
 const MARKET_API = (market, page, size) =>
   `https://m.stock.naver.com/api/stocks/marketValue/${market}?page=${page}&pageSize=${size}`;
 
+// 종목 목록: CORS가 열린 스캐너에서 한 번에 받는다(프록시 불필요, 약 1초)
+async function loadUniverseTV(market) {
+  const ex = market === "KOSDAQ" ? "KOSDAQ" : "KRX";
+  const body = {
+    filter: [
+      { left: "type", operation: "equal", right: "stock" },
+      { left: "exchange", operation: "equal", right: ex },
+    ],
+    options: { lang: "ko" },
+    markets: ["korea"],
+    symbols: { query: { types: [] }, tickers: [] },
+    columns: ["name", "description", "market_cap_basic"],
+    sort: { sortBy: "market_cap_basic", sortOrder: "desc" },
+    range: [0, 3000],
+  };
+  const res = await fetch("https://scanner.tradingview.com/korea/scan", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error("목록 " + res.status);
+  const j = await res.json();
+  const rows = (j && j.data) || [];
+  const out = [];
+  const seen = new Set();
+  for (const r of rows) {
+    const d = r.d || [];
+    const code = String(d[0] || "").trim();
+    if (!/^\d{6}$/.test(code) || seen.has(code)) continue;
+    let name = String(d[1] || code);
+    name = name.replace(/\s*(보통주|우선주)\s*$/,"").replace(/(\d)우선주$/,"우선주$1").trim();
+    if (/(KODEX|TIGER|KBSTAR|ARIRANG|HANARO|SOL |ETN|스팩|리츠|인버스|레버리지)/i.test(name)) continue;
+    seen.add(code);
+    out.push({ code, name, mv: Number(d[2]) || 0 });
+  }
+  if (out.length < 20) throw new Error("목록이 너무 적음");
+  return out;
+}
 async function loadUniverse(market, cap, onProgress) {
+  try {
+    const tv = await loadUniverseTV(market);
+    if (onProgress) onProgress(tv.length);
+    return cap ? tv.slice(0, cap) : tv;
+  } catch (e) { /* 실패하면 아래 네이버 페이지 방식으로 */ }
   const out = [];
   const seen = new Set();
   const size = 100;
