@@ -169,7 +169,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.12";
+const BUILD = "2026-12-25.13";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -239,7 +239,7 @@ function pickJson(text) {
 }
 // 프록시별 동시 요청 상한 + 429/5xx 쿨다운 스케줄러
 const PROXY_LIMIT = 3;        // 기본 프록시 동시 요청 상한
-const PROXY_LIMITS = { jina: 12 };   // jina는 10개 동시 요청이 모두 성공함
+const PROXY_LIMITS = { jina: 16 };   // jina는 10개 동시 요청이 모두 성공함
 const PROXY_COOL = 8000;      // 429/5xx 뒤 쉬는 시간(ms)
 const PS = {};
 function pstate(n) { return PS[n] || (PS[n] = { inflight: 0, cool: 0, ok: 0, fail: 0 }); }
@@ -264,6 +264,10 @@ async function viaProxy(p, url, timeoutMs) {
   const to = setTimeout(() => ctrl.abort(), Math.max(timeoutMs || 0, 18000));
   try {
     const res = await fetch(p.build(url), { signal: ctrl.signal, cache: "no-store" });
+    if (res.status === 401 || res.status === 402) {
+      st.cool = Date.now() + 3600 * 1000; st.fail++;   // 키가 필요한 프록시는 1시간 제외
+      throw new Error(p.name + " " + res.status);
+    }
     if (res.status === 429 || res.status === 403 || res.status >= 500) {
       st.cool = Date.now() + PROXY_COOL; st.fail++;
       throw new Error(p.name + " " + res.status);
@@ -272,8 +276,14 @@ async function viaProxy(p, url, timeoutMs) {
     const txt = await res.text();
     const d = pickJson(txt);
     if (d == null) { st.fail++; throw new Error(p.name + " 형식 오류"); }
-    st.ok++;
+    st.ok++; st.netFail = 0;
     return d;
+  } catch (e) {
+    if (e && e.name !== "AbortError" && /Failed to fetch|NetworkError|Load failed/i.test(e.message || "")) {
+      st.netFail = (st.netFail || 0) + 1;
+      if (st.netFail >= 3) st.cool = Date.now() + 180000;
+    }
+    throw e;
   } finally { clearTimeout(to); st.inflight--; }
 }
 async function fetchJson(url, timeoutMs) {
@@ -337,6 +347,7 @@ function idb() {
     r.onerror = () => rej(r.error);
   }));
 }
+// 종목별 일봉을 "날짜:종가,날짜:종가,…" 문자열 하나로 저장한다(객체 배열보다 훨씬 작고 빠름)
 async function cacheGetCloses(ck) {
   try {
     const db = await idb();
@@ -344,55 +355,90 @@ async function cacheGetCloses(ck) {
       const g = db.transaction("closes", "readonly").objectStore("closes").get(ck);
       g.onsuccess = () => {
         const o = g.result;
-        if (!o || Date.now() - o.t >= 12 * 3600 * 1000) return res(null);
-        if (o.v) return res(o.v);
-        const arr = String(o.s || "").split(",").filter(Boolean).map((p2) => {
+        if (!o || !o.s) return res(null);
+        const arr = o.s.split(",").map((p2) => {
           const i = p2.indexOf(":");
           return { d: p2.slice(0, i), c: Number(p2.slice(i + 1)) };
         });
-        res(arr.length ? arr : null);
+        res({ v: arr, t: o.t || 0, fresh: true });
       };
       g.onerror = () => res(null);
     });
   } catch (e) { return null; }
 }
-async function cachePutCloses(ck, v) {
+async function cachePutCloses(ck, obj) {
   try {
     const db = await idb();
     const tx = db.transaction("closes", "readwrite");
-    const str = v.map((x) => x.d + ":" + x.c).join(",");
-    tx.objectStore("closes").put({ t: Date.now(), s: str }, ck);
+    tx.objectStore("closes").put({ t: obj.t || Date.now(), s: obj.v.map((x) => x.d + ":" + x.c).join(",") }, ck);
   } catch (e) {}
 }
 async function fetchCloses(code, market, baseDate) {
   const ck = code + "|" + ymd(baseDate);
   if (CLOSE_CACHE.has(ck)) return CLOSE_CACHE.get(ck);
-  const disk = await cacheGetCloses(ck);
-  if (disk) { CLOSE_CACHE.set(ck, disk); return disk; }
-  const got = await fetchClosesRaw(code, market, baseDate);
-  CLOSE_CACHE.set(ck, got);
-  await cachePutCloses(ck, got);
-  return got;
+  // 저장 키는 종목 단위: 기준일이 달라도 이전에 받은 데이터를 재사용하고 부족분만 받는다
+  const stored = await cacheGetCloses("t|" + code);
+  let have = stored && stored.v ? stored.v : null;
+  const baseStr = ymd(baseDate);
+  // 기준일 이전 데이터만 사용(미래 봉이 섞이지 않도록)
+  const cut = (arr) => arr.filter((x) => x.d <= baseStr);
+  if (have && stored.fresh && Date.now() - stored.t < 12 * 3600 * 1000 && have.length > 120 && have[have.length - 1].d >= baseStr.slice(0, 8)) {
+    const out = cut(have); CLOSE_CACHE.set(ck, out); return out;
+  }
+  const got = await fetchClosesRaw(code, market, baseDate, have);
+  CLOSE_CACHE.set(ck, cut(got));
+  await cachePutCloses("t|" + code, { v: got, t: Date.now(), fresh: true });
+  return cut(got);
 }
-async function fetchClosesRaw(code, market, baseDate) {
+// 네이버 일봉 한 구간을 받아 {d,c} 배열로 (종가만 남겨 메모리·저장 용량을 줄인다)
+async function naverRange(code, from, to) {
+  const url = `https://api.stock.naver.com/chart/domestic/item/${code}/day?startDateTime=${ymd(from)}&endDateTime=${ymd(to)}`;
+  const arr = await fetchJson(url, 15000);
+  if (!Array.isArray(arr)) throw new Error("형식 오류");
+  const out = [];
+  for (const x of arr) {
+    const c = Number(x.closePrice);
+    if (Number.isFinite(c)) out.push({ d: String(x.localDate), c });
+  }
+  return out;
+}
+function mergeBars(a, b) {
+  const m = new Map();
+  for (const x of a) m.set(x.d, x);
+  for (const x of b) m.set(x.d, x);
+  return [...m.values()].sort((p, q) => (p.d < q.d ? -1 : 1));
+}
+async function fetchClosesRaw(code, market, baseDate, have) {
   const end = new Date(baseDate.getTime());
   const start = new Date(baseDate.getTime());
   start.setFullYear(start.getFullYear() - 10);
-  // 1순위: 네이버 일봉(가볍고 빠름)
+  // 이미 저장된 데이터가 있으면 마지막 저장일 이후 구간만 받는다(증분)
+  if (have && have.length > 120) {
+    const last = have[have.length - 1].d;
+    const lastDate = new Date(+last.slice(0, 4), +last.slice(4, 6) - 1, +last.slice(6, 8));
+    const from = new Date(lastDate.getTime() - 3 * 86400000);
+    if (end.getTime() - lastDate.getTime() < 30 * 86400000) {
+      try { return mergeBars(have, await naverRange(code, from, end)); } catch (e) {}
+    }
+  }
+  // 최근 3년 + 그 이전 7년을 동시에 받는다(큰 한 덩어리보다 빠르고, 한쪽이 실패해도 일부는 건진다)
+  const mid = new Date(end.getTime());
+  mid.setFullYear(mid.getFullYear() - 3);
+  const midPrev = new Date(mid.getTime() - 86400000);
   try {
-    const url = `https://api.stock.naver.com/chart/domestic/item/${code}/day?startDateTime=${ymd(start)}&endDateTime=${ymd(end)}`;
-    const arr = await fetchJson(url, 9000);
-    if (Array.isArray(arr) && arr.length >= 120) {
-      return arr
-        .filter((x) => Number.isFinite(Number(x.closePrice)))
-        .map((x) => ({ d: String(x.localDate), c: Number(x.closePrice) }))
-        .sort((a, b) => (a.d < b.d ? -1 : 1));
+    const [recent, older] = await Promise.allSettled([
+      naverRange(code, mid, end),
+      naverRange(code, start, midPrev),
+    ]);
+    if (recent.status === "fulfilled" && recent.value.length >= 120) {
+      const all = older.status === "fulfilled" ? mergeBars(older.value, recent.value) : recent.value;
+      return all;
     }
   } catch (e) {}
   // 2순위: 야후 차트
   const sym = code + (market === "KOSDAQ" ? ".KQ" : ".KS");
   const y = `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=10y&interval=1d`;
-  const j = await fetchJson(y, 9000);
+  const j = await fetchJson(y, 15000);
   const r = j && j.chart && j.chart.result && j.chart.result[0];
   if (!r || !r.timestamp) throw new Error("가격 없음");
   const q = r.indicators.quote[0];
