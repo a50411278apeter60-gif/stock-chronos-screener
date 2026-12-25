@@ -171,7 +171,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.18";
+const BUILD = "2026-12-25.19";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -326,9 +326,7 @@ async function fetchText(url, timeoutMs) {
   for (let attempt = 0; attempt < 6; attempt++) {
     const p = pickProxy(null);
     if (!p) { await sleep(500 + attempt * 400); continue; }
-    const wait = waitForToken(p.name, true);
-    if (wait > 0) { await sleep(Math.min(wait, 5000)); continue; }
-    waitForToken(p.name);
+    if (p.name === "jina") await jinaSlot();
     const st = pstate(p.name); st.inflight++;
     const ctrl = new AbortController();
     const to = setTimeout(() => ctrl.abort(), Math.max(timeoutMs || 0, 20000));
@@ -352,30 +350,24 @@ async function fetchText(url, timeoutMs) {
   }
   throw new Error("프록시 실패 · 마지막 오류: " + (lastErr || "없음"));
 }
+// jina는 IP당 분당 20회다. 전역으로 호출 간격을 벌려 429를 원천 차단한다.
+let JINA_NEXT = 0;
+async function jinaSlot() {
+  const gap = 3400;
+  const now = Date.now();
+  const at = Math.max(now, JINA_NEXT);
+  JINA_NEXT = at + gap;
+  const wait = at - now;
+  if (wait > 0) await sleep(wait);
+}
 async function fetchJson(url, timeoutMs) {
   const tried = new Set();
-  let fails = 0, guard = 0;
-  while (fails < 8 && guard++ < 400) {
+  for (let attempt = 0; attempt < 10; attempt++) {
     const p = pickProxy(tried);
-    if (!p) {
-      // 모든 프록시가 쿨다운/한도 대기 중 → 가장 빨리 풀리는 시간만큼 정확히 기다린다
-      let soonest = Infinity;
-      for (const q of PROXIES) {
-        if (tried.has(q.name)) continue;
-        const st = pstate(q.name);
-        const byCool = Math.max(0, st.cool - Date.now());
-        const byTok = waitForToken(q.name, true);
-        soonest = Math.min(soonest, Math.max(byCool, byTok));
-      }
-      if (!Number.isFinite(soonest)) { tried.clear(); await sleep(500); fails++; continue; }
-      await sleep(Math.max(120, Math.min(soonest, 6000)));
-      continue;   // 대기는 실패로 세지 않는다
-    }
-    // 토큰이 없으면 그 프록시는 건너뛰고(대기), 토큰이 있는 다른 프록시를 쓴다
-    if (waitForToken(p.name, true) > 0) { tried.add(p.name); continue; }
-    waitForToken(p.name);   // 토큰 소비(한도 준수)
+    if (!p) { tried.clear(); await sleep(300); continue; }
+    if (p.name === "jina") await jinaSlot();
     try { return await viaProxy(p, url, timeoutMs); }
-    catch (e) { tried.add(p.name); fails++; LAST_ERR = (e && (e.name === "AbortError" ? p.name + " 시간초과" : e.message)) || String(e); }
+    catch (e) { tried.add(p.name); LAST_ERR = (e && (e.name === "AbortError" ? p.name + " 시간초과" : e.message)) || String(e); }
   }
   throw new Error("프록시 실패 · 마지막 오류: " + (LAST_ERR || "없음"));
 }
