@@ -169,7 +169,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.15";
+const BUILD = "2026-12-25.16";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -386,8 +386,10 @@ async function loadUniverseTV(market) {
     sort: { sortBy: "market_cap_basic", sortOrder: "desc" },
     range: [0, 3000],
   };
+  // 주의: 이 엔드포인트는 프리플라이트에서 content-type 헤더를 허용하지 않는다.
+  // text/plain은 CORS 단순 요청이라 프리플라이트 없이 통과하고, 본문 JSON은 그대로 파싱된다.
   const res = await fetch("https://scanner.tradingview.com/korea/scan", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", headers: { "Content-Type": "text/plain" }, body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error("목록 " + res.status);
   const j = await res.json();
