@@ -344,7 +344,16 @@ async function cacheGetCloses(ck) {
     const db = await idb();
     return await new Promise((res) => {
       const g = db.transaction("closes", "readonly").objectStore("closes").get(ck);
-      g.onsuccess = () => { const o = g.result; res(o && Date.now() - o.t < 12 * 3600 * 1000 ? o.v : null); };
+      g.onsuccess = () => {
+        const o = g.result;
+        if (!o || Date.now() - o.t >= 12 * 3600 * 1000) return res(null);
+        if (o.v) return res(o.v);
+        const arr = String(o.s || "").split(",").filter(Boolean).map((p2) => {
+          const i = p2.indexOf(":");
+          return { d: p2.slice(0, i), c: Number(p2.slice(i + 1)) };
+        });
+        res(arr.length ? arr : null);
+      };
       g.onerror = () => res(null);
     });
   } catch (e) { return null; }
@@ -353,7 +362,8 @@ async function cachePutCloses(ck, v) {
   try {
     const db = await idb();
     const tx = db.transaction("closes", "readwrite");
-    tx.objectStore("closes").put({ t: Date.now(), v }, ck);
+    const str = v.map((x) => x.d + ":" + x.c).join(",");
+    tx.objectStore("closes").put({ t: Date.now(), s: str }, ck);
   } catch (e) {}
 }
 async function fetchCloses(code, market, baseDate) {
@@ -491,7 +501,12 @@ function setState(text, pct) {
   $("hintState").textContent = text;
   if (Number.isFinite(pct)) $("prog").style.width = clamp(pct, 0, 100) + "%";
 }
+let STAT_T = null;
 function bumpStats() {
+  if (STAT_T) return;
+  STAT_T = setTimeout(() => { STAT_T = null; bumpStatsNow(); }, 400);
+}
+function bumpStatsNow() {
   $("sDone").textContent = ST.done;
   $("sTotal").textContent = ST.total;
   $("sPass").textContent = ST.pass;
@@ -502,6 +517,11 @@ function bumpStats() {
   $("sEta").textContent = ST.done > 0 ? Math.round(remain / 60) + "분 " + Math.round(remain % 60) + "초" : "—";
 }
 
+let RENDER_T = null;
+function scheduleRender() {
+  if (RENDER_T) return;
+  RENDER_T = setTimeout(() => { RENDER_T = null; renderResults(); }, 400);
+}
 function renderResults() {
   const onlyPass = $("onlyPass").checked;
   const th = ST.threshold;
@@ -513,7 +533,7 @@ function renderResults() {
     $("rows").innerHTML = '<tr><td colspan="5" class="empty">조건을 넘은 종목이 없습니다.</td></tr>';
     return;
   }
-  $("rows").innerHTML = list
+  $("rows").innerHTML = list.slice(0, 300)
     .map((r, i) => `<tr>
       <td>${i + 1}</td>
       <td><span class="name">${r.name}</span><span class="code">${r.code}</span></td>
@@ -589,6 +609,7 @@ async function scan() {
           continue;
         }
         try {
+          await yieldUI();
           const path = await predictPath(s.closes, 5, ST.size);
           const pred = path[4];
           if (!Number.isFinite(pred) || !Number.isFinite(s.last) || s.last <= 0) { ST.fail++; bumpStats(); continue; }
@@ -597,7 +618,7 @@ async function scan() {
           if (pct >= ST.threshold) {
             ST.pass++;
             log(`통과 ${s.name} (${s.code}) ${fmtPrice(s.last)} → ${fmtPrice(pred)} (${fmtPct(pct)})`, "ok");
-            renderResults();
+            scheduleRender();
           }
           bumpStats();
           await yieldUI();
@@ -654,7 +675,7 @@ async function prefetchAll() {
   const base = new Date(dv + "T00:00:00");
   const head = uni.slice(0, 160);
   let idx = 0, done = 0;
-  const workers = Array.from({ length: 12 }, async () => {
+  const workers = Array.from({ length: 4 }, async () => {
     while (idx < head.length && !ST.running) {
       const it = head[idx++];
       try { await fetchCloses(it.code, ST.market || "KOSPI", base); } catch (e) {}
@@ -665,7 +686,7 @@ async function prefetchAll() {
   await Promise.all(workers);
   log(`미리 받기 완료 · ${done}종목 저장 (다음 스캔은 즉시)`, "ok");
 }
-setTimeout(prefetchAll, 900);
+setTimeout(prefetchAll, 3000);
 
 $("btnStart").addEventListener("click", () => {
   const d = $("baseDate").value;
