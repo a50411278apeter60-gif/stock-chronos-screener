@@ -113,7 +113,8 @@
         <select id="scope">
           <option value="40">상위 40종목 (빠른 확인)</option>
           <option value="200">상위 200종목</option>
-          <option value="500" selected>상위 500종목</option>
+          <option value="200" selected>상위 200종목</option>
+          <option value="500">상위 500종목</option>
           <option value="1000">상위 1,000종목</option>
           <option value="0">전체 종목</option>
         </select>
@@ -138,6 +139,7 @@
       <span>통과 <b id="sPass">0</b></span>
       <span>실패 <b id="sFail">0</b></span>
       <span>남은 시간 <b id="sEta">—</b></span>
+      <span>속도 <b id="sSpeed">—</b></span>
     </div>
     <div class="hint" id="hintState">시장과 기준일, 목표 상승률을 정하고 스캔을 시작하세요.</div>
   </div>
@@ -169,7 +171,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.16";
+const BUILD = "2026-12-25.17";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -660,6 +662,9 @@ function bumpStatsNow() {
   const per = ST.done > 0 ? el / ST.done : 0;
   const remain = Math.max(0, (ST.total - ST.done) * per);
   $("sEta").textContent = ST.done > 0 ? Math.round(remain / 60) + "분 " + Math.round(remain % 60) + "초" : "—";
+  const sp = ST.done > 0 && el > 0 ? Math.round((ST.done / el) * 60) : 0;
+  const spEl = $("sSpeed");
+  if (spEl) spEl.textContent = sp > 0 ? sp + "종목/분" : "—";
 }
 
 let RENDER_T = null;
@@ -691,7 +696,7 @@ function renderResults() {
 
 async function scan() {
   if (ST.running) return;
-  ST.running = true; ST.stop = false;
+  ST.running = true; ST.stop = false; ST.prefetchStop = true;
   ST.done = 0; ST.pass = 0; ST.fail = 0; ST.results = []; ST.t0 = performance.now();
   $("btnStart").disabled = true; $("btnStop").disabled = false;
   $("tagState").textContent = "준비";
@@ -827,10 +832,10 @@ async function prefetchAll() {
   const dv = $("baseDate").value;
   if (!dv) return;
   const base = new Date(dv + "T00:00:00");
-  const head = uni.slice(0, 160);
+  const head = uni.slice(0, 60);
   let idx = 0, done = 0;
   const workers = Array.from({ length: 4 }, async () => {
-    while (idx < head.length && !ST.running) {
+    while (idx < head.length && !ST.running && !ST.prefetchStop) {
       const it = head[idx++];
       try { await fetchCloses(it.code, ST.market || "KOSPI", base); } catch (e) {}
       done++;
