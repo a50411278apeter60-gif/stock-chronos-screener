@@ -171,7 +171,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.21";
+const BUILD = "2026-12-25.22";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -352,6 +352,7 @@ async function fetchText(url, timeoutMs) {
 }
 // jina는 IP당 분당 20회다. 전역으로 호출 간격을 벌려 429를 원천 차단한다.
 let JINA_NEXT = 0;
+function resetJinaSlots() { JINA_NEXT = 0; JINA_LAST = 0; }
 async function jinaSlot() {
   const gap = 3400;
   const now = Date.now();
@@ -707,6 +708,7 @@ function renderResults() {
 async function scan() {
   if (ST.running) return;
   ST.running = true; ST.stop = false; ST.prefetchStop = true;
+  resetJinaSlots();
   ST.done = 0; ST.pass = 0; ST.fail = 0; ST.results = []; ST.t0 = performance.now();
   $("btnStart").disabled = true; $("btnStop").disabled = false;
   $("tagState").textContent = "준비";
@@ -843,7 +845,7 @@ async function prefetchAll() {
   const dv = $("baseDate").value;
   if (!dv) return;
   const base = new Date(dv + "T00:00:00");
-  const head = uni.slice(0, 60);
+  const head = uni.slice(0, 8);
   let idx = 0, done = 0;
   const workers = Array.from({ length: 4 }, async () => {
     while (idx < head.length && !ST.running && !ST.prefetchStop) {
