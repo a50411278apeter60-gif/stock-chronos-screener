@@ -171,7 +171,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.24";
+const BUILD = "2026-12-25.25";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -777,6 +777,7 @@ async function scan() {
           bad.forEach((x) => { why[x.err] = (why[x.err] || 0) + 1; });
           const top = Object.entries(why).sort((a, b) => b[1] - a[1])[0];
           log(`데이터 실패 ${bad.length}/${batch.length} · 대표 원인: ${top[0]} (${top[1]}건)`, "warn");
+          $("hintState").textContent = `배치 실패 ${bad.length}/${batch.length} · ${top[0]}`;
         }
       }
 
@@ -793,7 +794,11 @@ async function scan() {
           await yieldUI();
           const path = await predictPath(s.closes, 5, ST.size);
           const pred = path[4];
-          if (!Number.isFinite(pred) || !Number.isFinite(s.last) || s.last <= 0) { ST.fail++; bumpStats(); continue; }
+          if (!Number.isFinite(pred) || !Number.isFinite(s.last) || s.last <= 0) {
+            ST.fail++; bumpStats();
+            if (!ST.predErrShown) { ST.predErrShown = 1; log(`예측 실패 예: ${s.name} · pred=${pred} · last=${s.last} · 봉 ${s.closes.length}`, "warn"); }
+            continue;
+          }
           const pct = (pred / s.last - 1) * 100;
           ST.results.push({ code: s.code, name: s.name, last: s.last, pred, pct });
           if (pct >= ST.threshold) {
