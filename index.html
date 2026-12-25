@@ -169,7 +169,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.13";
+const BUILD = "2026-12-25.14";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -264,6 +264,11 @@ async function viaProxy(p, url, timeoutMs) {
   const to = setTimeout(() => ctrl.abort(), Math.max(timeoutMs || 0, 18000));
   try {
     const res = await fetch(p.build(url), { signal: ctrl.signal, cache: "no-store" });
+    if (p.name === "jina") {
+      const rem = Number(res.headers.get("x-ratelimit-remaining"));
+      if (Number.isFinite(rem)) RL.remaining = Math.min(RL.remaining, rem);
+      if (res.status === 429) { RL.remaining = 0; RL.resetAt = Date.now() + 15000; }
+    }
     if (res.status === 401 || res.status === 402) {
       st.cool = Date.now() + 3600 * 1000; st.fail++;   // 키가 필요한 프록시는 1시간 제외
       throw new Error(p.name + " " + res.status);
@@ -286,6 +291,45 @@ async function viaProxy(p, url, timeoutMs) {
     throw e;
   } finally { clearTimeout(to); st.inflight--; }
 }
+// jina 분당 20회 제한: 응답 헤더로 남은 횟수를 읽고, 바닥나면 창이 열릴 때까지 기다린다
+const RL = { remaining: 20, resetAt: 0 };
+async function rlGate() {
+  for (;;) {
+    const now = Date.now();
+    if (now >= RL.resetAt) { RL.remaining = 20; RL.resetAt = 0; }
+    if (RL.remaining > 0) { RL.remaining--; if (!RL.resetAt) RL.resetAt = now + 60000; return; }
+    await sleep(Math.max(250, Math.min(2000, RL.resetAt - now)));
+  }
+}
+async function fetchText(url, timeoutMs) {
+  let lastErr = "";
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const p = pickProxy(null);
+    if (!p) { await sleep(500 + attempt * 400); continue; }
+    if (p.name === "jina") await rlGate();
+    const st = pstate(p.name); st.inflight++;
+    const ctrl = new AbortController();
+    const to = setTimeout(() => ctrl.abort(), Math.max(timeoutMs || 0, 20000));
+    try {
+      const res = await fetch(p.build(url), { signal: ctrl.signal, cache: "no-store" });
+      if (p.name === "jina") {
+        const rem = Number(res.headers.get("x-ratelimit-remaining"));
+        if (Number.isFinite(rem)) RL.remaining = Math.min(RL.remaining, rem);
+        if (res.status === 429) { RL.remaining = 0; RL.resetAt = Date.now() + 15000; }
+      }
+      if (res.status === 401 || res.status === 402) { st.cool = Date.now() + 3600 * 1000; throw new Error(p.name + " " + res.status); }
+      if (res.status === 429 || res.status === 403 || res.status >= 500) { st.cool = Date.now() + PROXY_COOL; throw new Error(p.name + " " + res.status); }
+      if (!res.ok) throw new Error(p.name + " " + res.status);
+      const txt = await res.text();
+      if (!txt || txt.length < 50) throw new Error(p.name + " 빈 응답");
+      st.ok++; return txt;
+    } catch (e) {
+      lastErr = (e && (e.name === "AbortError" ? p.name + " 시간초과" : e.message)) || String(e);
+      LAST_ERR = lastErr;
+    } finally { clearTimeout(to); st.inflight--; }
+  }
+  throw new Error("프록시 실패 · 마지막 오류: " + (lastErr || "없음"));
+}
 async function fetchJson(url, timeoutMs) {
   const tried = new Set();
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -297,6 +341,7 @@ async function fetchJson(url, timeoutMs) {
       tried.clear();
       continue;
     }
+    if (p.name === "jina") await rlGate();
     try { return await viaProxy(p, url, timeoutMs); }
     catch (e) { tried.add(p.name); LAST_ERR = (e && (e.name === "AbortError" ? p.name + " 시간초과" : e.message)) || String(e); }
   }
@@ -390,16 +435,19 @@ async function fetchCloses(code, market, baseDate) {
   await cachePutCloses("t|" + code, { v: got, t: Date.now(), fresh: true });
   return cut(got);
 }
-// 네이버 일봉 한 구간을 받아 {d,c} 배열로 (종가만 남겨 메모리·저장 용량을 줄인다)
-async function naverRange(code, from, to) {
-  const url = `https://api.stock.naver.com/chart/domestic/item/${code}/day?startDateTime=${ymd(from)}&endDateTime=${ymd(to)}`;
-  const arr = await fetchJson(url, 15000);
-  if (!Array.isArray(arr)) throw new Error("형식 오류");
+// 네이버 fchart 일봉(종가 포함 텍스트, 약 166KB/10년)을 받아 {d,c} 배열로
+function parseFchart(txt) {
   const out = [];
-  for (const x of arr) {
-    const c = Number(x.closePrice);
-    if (Number.isFinite(c)) out.push({ d: String(x.localDate), c });
-  }
+  const re = /\["(\d{8})",\s*([\d.]+),\s*([\d.]+),\s*([\d.]+),\s*([\d.]+),/g;
+  let m;
+  while ((m = re.exec(txt))) { const c = Number(m[5]); if (Number.isFinite(c) && c > 0) out.push({ d: m[1], c }); }
+  return out;
+}
+async function naverRange(code, from, to) {
+  const url = `https://fchart.stock.naver.com/siseJson.nhn?symbol=${code}&requestType=1&startTime=${ymd(from)}&endTime=${ymd(to)}&timeframe=day`;
+  const txt = await fetchText(url, 20000);
+  const out = parseFchart(txt);
+  if (out.length < 5) throw new Error("fchart 형식 오류");
   return out;
 }
 function mergeBars(a, b) {
@@ -421,19 +469,10 @@ async function fetchClosesRaw(code, market, baseDate, have) {
       try { return mergeBars(have, await naverRange(code, from, end)); } catch (e) {}
     }
   }
-  // 최근 3년 + 그 이전 7년을 동시에 받는다(큰 한 덩어리보다 빠르고, 한쪽이 실패해도 일부는 건진다)
-  const mid = new Date(end.getTime());
-  mid.setFullYear(mid.getFullYear() - 3);
-  const midPrev = new Date(mid.getTime() - 86400000);
+  // 10년 일봉을 한 번에 받는다(요청 수가 곧 프록시 한도이므로 쪼개지 않는다)
   try {
-    const [recent, older] = await Promise.allSettled([
-      naverRange(code, mid, end),
-      naverRange(code, start, midPrev),
-    ]);
-    if (recent.status === "fulfilled" && recent.value.length >= 120) {
-      const all = older.status === "fulfilled" ? mergeBars(older.value, recent.value) : recent.value;
-      return all;
-    }
+    const all = await naverRange(code, start, end);
+    if (all.length >= 120) return all;
   } catch (e) {}
   // 2순위: 야후 차트
   const sym = code + (market === "KOSDAQ" ? ".KQ" : ".KS");
