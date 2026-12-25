@@ -215,16 +215,12 @@ function updateRam() {
 /* ================= 프록시 ================= */
 // 네이버·야후는 브라우저 직접 호출이 막혀 있어(CORS) 프록시를 돌려 쓴다.
 const PROXIES = [
-  { name: "allorigins", build: (u) => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u) },
-  { name: "codetabs", build: (u) => "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(u) },
   { name: "jina", build: (u) => "https://r.jina.ai/" + u },
+  { name: "allorigins", build: (u) => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u) },
   { name: "allorigins-get", build: (u) => "https://api.allorigins.win/get?url=" + encodeURIComponent(u) },
+  { name: "codetabs", build: (u) => "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(u) },
   { name: "corsproxy", build: (u) => "https://corsproxy.io/?url=" + encodeURIComponent(u) },
-  { name: "corseu", build: (u) => "https://cors.eu.org/" + u },
-  { name: "whatever", build: (u) => "https://whateverorigin.org/get?url=" + encodeURIComponent(u) },
-  { name: "thingproxy", build: (u) => "https://thingproxy.freeboard.io/fetch/" + u },
-  { name: "isomorphic", build: (u) => "https://cors.isomorphic-git.org/" + u },
-  { name: "workersdev", build: (u) => "https://test.cors.workers.dev/?" + u },
+  { name: "cors-eu", build: (u) => "https://cors.eu.org/" + u },
 ];
 let proxyCursor = 0;
 function proxyOrder() {
@@ -242,8 +238,9 @@ function pickJson(text) {
   return null;
 }
 // 프록시별 동시 요청 상한 + 429/5xx 쿨다운 스케줄러
-const PROXY_LIMIT = 4;        // 프록시 한 개에 동시에 보내는 최대 요청 수
-const PROXY_COOL = 20000;     // 429/5xx 뒤 쉬는 시간(ms)
+const PROXY_LIMIT = 3;        // 기본 프록시 동시 요청 상한
+const PROXY_LIMITS = { jina: 12 };   // jina는 10개 동시 요청이 모두 성공함
+const PROXY_COOL = 8000;      // 429/5xx 뒤 쉬는 시간(ms)
 const PS = {};
 function pstate(n) { return PS[n] || (PS[n] = { inflight: 0, cool: 0, ok: 0, fail: 0 }); }
 function pickProxy(exclude) {
@@ -253,17 +250,18 @@ function pickProxy(exclude) {
     if (exclude && exclude.has(p.name)) continue;
     const st = pstate(p.name);
     if (st.cool > now) continue;
-    if (st.inflight >= PROXY_LIMIT) continue;
+    if (st.inflight >= (PROXY_LIMITS[p.name] || PROXY_LIMIT)) continue;
     if (st.inflight < bestLoad) { best = p; bestLoad = st.inflight; }
   }
   return best;
 }
+let LAST_ERR = "";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function viaProxy(p, url, timeoutMs) {
   const st = pstate(p.name);
   st.inflight++;
   const ctrl = new AbortController();
-  const to = setTimeout(() => ctrl.abort(), timeoutMs || 9000);
+  const to = setTimeout(() => ctrl.abort(), Math.max(timeoutMs || 0, 18000));
   try {
     const res = await fetch(p.build(url), { signal: ctrl.signal, cache: "no-store" });
     if (res.status === 429 || res.status === 403 || res.status >= 500) {
@@ -290,9 +288,9 @@ async function fetchJson(url, timeoutMs) {
       continue;
     }
     try { return await viaProxy(p, url, timeoutMs); }
-    catch (e) { tried.add(p.name); }
+    catch (e) { tried.add(p.name); LAST_ERR = (e && (e.name === "AbortError" ? p.name + " 시간초과" : e.message)) || String(e); }
   }
-  throw new Error("프록시 실패");
+  throw new Error("프록시 실패 · 마지막 오류: " + (LAST_ERR || "없음"));
 }
 
 /* ================= 시장 종목 목록 ================= */
@@ -597,6 +595,15 @@ async function scan() {
         }
       });
       await Promise.all(workers);
+      {
+        const bad = loaded.filter((x) => x && x.err);
+        if (bad.length) {
+          const why = {};
+          bad.forEach((x) => { why[x.err] = (why[x.err] || 0) + 1; });
+          const top = Object.entries(why).sort((a, b) => b[1] - a[1])[0];
+          log(`데이터 실패 ${bad.length}/${batch.length} · 대표 원인: ${top[0]} (${top[1]}건)`, "warn");
+        }
+      }
 
       // 예측은 같은 세션으로 차례로
       for (let k = 0; k < loaded.length; k++) {
