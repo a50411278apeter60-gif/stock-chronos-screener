@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chronos 주간 상승 스캐너 · KOSPI / KOSDAQ</title>
+<style>
+  :root{
+    --bg:#0b0e14; --card:#141a24; --card2:#1b2331; --line:#253044;
+    --tx:#e8eef8; --mut:#8fa0b8; --up:#ff4d5e; --dn:#3b82f6; --ok:#22c55e; --warn:#f59e0b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+  header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:rgba(11,14,20,.94);backdrop-filter:blur(8px);z-index:20}
+  header h1{font-size:16px;margin:0;font-weight:700;letter-spacing:-.2px}
+  header .sp{flex:1}
+  .pill{font-size:11px;padding:3px 8px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--mut);white-space:nowrap}
+  .pill b{color:var(--tx)}
+  .pill.ok{border-color:#1e5f3a;color:#8ef0b6}
+  .pill.warn{border-color:#6b4a12;color:#fbd38d}
+  .wrap{max-width:1080px;margin:0 auto;padding:16px 14px 80px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:14px}
+  .card h2{font-size:13px;margin:0 0 12px;color:var(--mut);font-weight:600;letter-spacing:.02em;display:flex;align-items:center;gap:8px}
+  .tag{font-size:11px;padding:2px 8px;border-radius:999px;background:#1d2a3d;color:#9fc0ea;border:1px solid #2a3d59}
+  .grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
+  .fld label{display:block;font-size:12px;color:var(--mut);margin-bottom:5px}
+  input[type=date],input[type=number],select{
+    width:100%;background:var(--card2);border:1px solid var(--line);color:var(--tx);
+    border-radius:9px;padding:9px 10px;font-size:14px;font-family:inherit}
+  input:focus,select:focus{outline:none;border-color:#3b82f6}
+  .seg{display:flex;gap:6px;background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:4px}
+  .seg button{flex:1;background:transparent;border:0;color:var(--mut);padding:7px 6px;border-radius:7px;font-size:13px;cursor:pointer;font-weight:600}
+  .seg button.on{background:#243149;color:#dbe9ff}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:10px;
+    padding:12px 18px;font-size:14px;font-weight:700;cursor:pointer;font-family:inherit}
+  .btn.primary{background:#2563eb;color:#fff}
+  .btn.primary:disabled{background:#1f2b40;color:#66748c;cursor:not-allowed}
+  .btn.ghost{background:var(--card2);color:var(--tx);border:1px solid var(--line)}
+  .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
+  .hint{font-size:12px;color:var(--mut);margin-top:8px;line-height:1.55}
+  .bar{height:8px;background:#1a2434;border-radius:999px;overflow:hidden;margin:10px 0}
+  .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2563eb,#22c55e);transition:width .25s}
+  .stats{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut)}
+  .stats b{color:var(--tx);font-variant-numeric:tabular-nums}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:8px 6px;border-bottom:1px solid #1e2735;text-align:right;font-variant-numeric:tabular-nums}
+  th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+  th{color:var(--mut);font-weight:600;font-size:12px;position:sticky;top:0;background:var(--card)}
+  tbody tr:hover{background:#18202c}
+  .up{color:var(--up);font-weight:700}
+  .dn{color:var(--dn)}
+  .name{color:var(--tx)}
+  .code{color:var(--mut);font-size:12px;margin-left:6px}
+  #log{height:150px;overflow:auto;font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;color:#9db0c9;white-space:pre-wrap}
+  #log .ok{color:#7ee2a8} #log .warn{color:#fbd38d} #log .err{color:#ff8f9c} #log .mut{color:#6b7f99}
+  .empty{color:var(--mut);font-size:13px;padding:18px 4px;text-align:center}
+  .spin{width:13px;height:13px;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;border-radius:50%;
+    display:inline-block;animation:sp .8s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  footer{text-align:center;color:#5c6a80;font-size:11px;padding:10px 0 30px}
+  @media(max-width:560px){.grid{grid-template-columns:1fr 1fr}.card{padding:12px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Chronos 주간 상승 스캐너</h1>
+  <span class="pill" id="pillModel">model <b>준비 전</b></span>
+  <span class="pill" id="pillData">data <b>—</b></span>
+  <span class="sp"></span>
+  <span class="pill" id="pillRam">RAM —</span>
+</header>
+
+<div class="wrap">
+  <div class="card">
+    <h2>1 · 스캔 설정</h2>
+    <div class="grid">
+      <div class="fld">
+        <label>시장</label>
+        <div class="seg" id="segMarket">
+          <button data-m="KOSPI" class="on">코스피</button>
+          <button data-m="KOSDAQ">코스닥</button>
+        </div>
+      </div>
+      <div class="fld">
+        <label>기준일 (이 날부터 예측)</label>
+        <input type="date" id="baseDate">
+      </div>
+      <div class="fld">
+        <label>목표 상승률 (%) · 1주일</label>
+        <input type="number" id="threshold" value="5" step="0.5" min="-50" max="100">
+      </div>
+      <div class="fld">
+        <label>스캔 범위 (시가총액 순)</label>
+        <select id="scope">
+          <option value="40">상위 40종목 (빠른 확인)</option>
+          <option value="200">상위 200종목</option>
+          <option value="500" selected>상위 500종목</option>
+          <option value="1000">상위 1,000종목</option>
+          <option value="0">전체 종목</option>
+        </select>
+      </div>
+    </div>
+    <div class="row">
+      <button class="btn primary" id="btnStart">스캔 시작</button>
+      <button class="btn ghost" id="btnStop" disabled>중지</button>
+      <span class="hint" id="hintTop">예측 기간은 기준일 다음 5영업일(1주일)입니다. 40종목씩 묶어 병렬로 데이터를 받고, 같은 모델로 차례로 예측합니다.</span>
+    </div>
+    <div class="hint">
+      모델: amazon/chronos-3-small (ONNX, 제로샷) · 첫 실행 때 약 513MB를 한 번 내려받아 브라우저에 저장합니다.
+      예측은 종가 흐름만 사용하며, 목표 상승률을 넘는 종목만 결과에 남깁니다.
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2 · 진행 <span class="tag" id="tagState">대기</span></h2>
+    <div class="bar"><i id="prog"></i></div>
+    <div class="stats">
+      <span>진행 <b id="sDone">0</b> / <b id="sTotal">0</b></span>
+      <span>통과 <b id="sPass">0</b></span>
+      <span>실패 <b id="sFail">0</b></span>
+      <span>남은 시간 <b id="sEta">—</b></span>
+    </div>
+    <div class="hint" id="hintState">시장과 기준일, 목표 상승률을 정하고 스캔을 시작하세요.</div>
+  </div>
+
+  <div class="card">
+    <h2>3 · 결과 <span class="tag" id="tagRes">0종목</span></h2>
+    <div class="row" style="margin-top:0">
+      <label style="display:flex;align-items:center;gap:7px;font-size:13px;color:var(--mut)">
+        <input type="checkbox" id="onlyPass" checked> 목표 이상만 보기
+      </label>
+      <button class="btn ghost" id="btnCsv" style="padding:8px 12px;font-size:13px">CSV 내려받기</button>
+    </div>
+    <div style="overflow:auto;max-height:60vh;margin-top:10px">
+      <table>
+        <thead>
+          <tr><th>#</th><th>종목</th><th>마지막 종가</th><th>5일 후 예측</th><th>상승률</th></tr>
+        </thead>
+        <tbody id="rows"><tr><td colspan="5" class="empty">아직 결과가 없습니다.</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>4 · 로그</h2>
+    <div id="log"></div>
+  </div>
+  <footer>build <span id="buildNo">—</span> · Chronos-3 ONNX · GitHub Pages</footer>
+</div>
+
+<script>
+"use strict";
+const BUILD = "2026-12-25.01";
+const $ = (id) => document.getElementById(id);
+const logEl = $("log");
+function log(msg, kind) {
+  const t = new Date().toLocaleTimeString("ko-KR", { hour12: false });
+  const d = document.createElement("div");
+  d.className = kind || "";
+  d.textContent = `[${t}] ${msg}`;
+  logEl.appendChild(d);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+$("buildNo").textContent = BUILD;
+
+/* ================= 공통 유틸 ================= */
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const yieldUI = () => new Promise((r) => setTimeout(r, 0));
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function fmtInt(v) { return Number.isFinite(v) ? Math.round(v).toLocaleString("ko-KR") : "—"; }
+function fmtPct(v) { return Number.isFinite(v) ? (v > 0 ? "+" : "") + v.toFixed(2) + "%" : "—"; }
+function fmtPrice(v) { return Number.isFinite(v) ? v.toLocaleString("ko-KR", { maximumFractionDigits: 0 }) : "—"; }
+function updateRam() {
+  try {
+    const m = performance.memory;
+    $("pillRam").innerHTML = m ? `RAM <b>${Math.round(m.usedJSHeapSize / 1048576)}MB</b>` : "RAM —";
+  } catch (e) {}
+}
+
+/* ================= 프록시 ================= */
+// 네이버·야후는 브라우저 직접 호출이 막혀 있어(CORS) 프록시를 돌려 쓴다.
+const PROXIES = [
+  { name: "allorigins", build: (u) => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u) },
+  { name: "codetabs", build: (u) => "https://api.codetabs.com/v1/proxy?quest=" + encodeURIComponent(u) },
+  { name: "jina", build: (u) => "https://r.jina.ai/" + u },
+  { name: "allorigins-get", build: (u) => "https://api.allorigins.win/get?url=" + encodeURIComponent(u) },
+  { name: "corsproxy", build: (u) => "https://corsproxy.io/?url=" + encodeURIComponent(u) },
+];
+let proxyCursor = 0;
+function proxyOrder() {
+  const n = PROXIES.length;
+  return Array.from({ length: n }, (_, i) => PROXIES[(proxyCursor + i) % n]);
+}
+function pickJson(text) {
+  const s = String(text || "").trim();
+  if (!s) return null;
+  try { return JSON.parse(s); } catch (e) {}
+  const a = s.indexOf("["), b = s.lastIndexOf("]");
+  if (a >= 0 && b > a) { try { return JSON.parse(s.slice(a, b + 1)); } catch (e) {} }
+  const c = s.indexOf("{"), d = s.lastIndexOf("}");
+  if (c >= 0 && d > c) { try { return JSON.parse(s.slice(c, d + 1)); } catch (e) {} }
+  return null;
+}
+async function fetchJson(url, timeoutMs) {
+  let lastErr = null;
+  for (const p of proxyOrder()) {
+    try {
+      const ctrl = new AbortController();
+      const to = setTimeout(() => ctrl.abort(), timeoutMs || 20000);
+      const res = await fetch(p.build(url), { signal: ctrl.signal, cache: "no-store" });
+      clearTimeout(to);
+      if (!res.ok) throw new Error(p.name + " " + res.status);
+      const txt = await res.text();
+      let data = pickJson(txt);
+      if (data == null) throw new Error(p.name + " 형식 오류");
+      proxyCursor = (PROXIES.findIndex((x) => x.name === p.name) + 1) % PROXIES.length;
+      return data;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  throw new Error(lastErr && lastErr.message ? lastErr.message : "요청 실패");
+}
+
+/* ================= 시장 종목 목록 ================= */
+const MARKET_API = (market, page, size) =>
+  `https://m.stock.naver.com/api/stocks/marketValue/${market}?page=${page}&pageSize=${size}`;
+
+async function loadUniverse(market, cap, onProgress) {
+  const out = [];
+  const seen = new Set();
+  const size = 100;
+  for (let page = 1; page <= 60; page++) {
+    let j = null;
+    try { j = await fetchJson(MARKET_API(market, page, size), 20000); } catch (e) { break; }
+    const list = Array.isArray(j) ? j : (j && j.stocks) || [];
+    if (!list.length) break;
+    for (const s of list) {
+      const code = String(s.itemCode || "").trim();
+      if (!/^\d{6}$/.test(code) || seen.has(code)) continue;
+      const name = String(s.stockName || code);
+      // ETF·ETN·스팩 등은 이름 패턴으로 걸러낸다(예측 대상이 아님)
+      if (/(KODEX|TIGER|KBSTAR|ARIRANG|HANARO|SOL |ETN|스팩|리츠|인버스|레버리지)/i.test(name)) continue;
+      seen.add(code);
+      out.push({ code, name, mv: Number(String(s.marketValue || "0").replace(/[^0-9.]/g, "")) || 0 });
+    }
+    if (onProgress) onProgress(out.length);
+    if (cap && out.length >= cap) break;
+    if (list.length < size) break;
+    await yieldUI();
+  }
+  return cap ? out.slice(0, cap) : out;
+}
+
+/* ================= 일봉 ================= */
+function ymd(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
+}
+async function fetchCloses(code, market, baseDate) {
+  const end = new Date(baseDate.getTime());
+  const start = new Date(baseDate.getTime());
+  start.setFullYear(start.getFullYear() - 2);
+  // 1순위: 네이버 일봉(가볍고 빠름)
+  try {
+    const url = `https://api.stock.naver.com/chart/domestic/item/${code}/day?startDateTime=${ymd(start)}&endDateTime=${ymd(end)}`;
+    const arr = await fetchJson(url, 20000);
+    if (Array.isArray(arr) && arr.length >= 60) {
+      return arr
+        .filter((x) => Number.isFinite(Number(x.closePrice)))
+        .map((x) => ({ d: String(x.localDate), c: Number(x.closePrice) }))
+        .sort((a, b) => (a.d < b.d ? -1 : 1));
+    }
+  } catch (e) {}
+  // 2순위: 야후 차트
+  const sym = code + (market === "KOSDAQ" ? ".KQ" : ".KS");
+  const y = `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=2y&interval=1d`;
+  const j = await fetchJson(y, 25000);
+  const r = j && j.chart && j.chart.result && j.chart.result[0];
+  if (!r || !r.timestamp) throw new Error("가격 없음");
+  const q = r.indicators.quote[0];
+  const out = [];
+  for (let i = 0; i < r.timestamp.length; i++) {
+    const c = q.close ? q.close[i] : null;
+    if (!Number.isFinite(c)) continue;
+    const d = new Date(r.timestamp[i] * 1000);
+    out.push({ d: ymd(d), c });
+  }
+  if (out.length < 60) throw new Error("봉 부족");
+  return out;
+}
+
+/* ================= Chronos-3 (ONNX) ================= */
+const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js";
+const CH_SIZE = "small";
+const CH_URL = `https://huggingface.co/OpenSTEF/chronos-3-onnx/resolve/main/chronos-3-${CH_SIZE}/chronos-3-${CH_SIZE}.onnx?download=true`;
+const CH_Q50 = 51;          // native_quantiles(103개)에서 0.5 위치
+const CH_H = 672;           // 16 × 42 패치
+const CH_TEXT = 1024;
+const CH_CTX = 512;         // 문맥 512봉(약 2년)
+let chSess = null;
+
+function loadScriptOnce(src) {
+  return new Promise((res, rej) => {
+    const el = document.createElement("script");
+    el.src = src; el.onload = () => res(); el.onerror = () => rej(new Error("스크립트 로드 실패"));
+    document.head.appendChild(el);
+  });
+}
+async function ensureSession(setState) {
+  if (chSess) return chSess;
+  if (!window.ort) {
+    setState("onnxruntime-web 불러오는 중…", 2);
+    await loadScriptOnce(ORT_CDN);
+  }
+  try { ort.env.wasm.numThreads = 1; } catch (e) {}
+  const cacheName = "chronos3-" + CH_SIZE + "-v1";
+  let buf = null;
+  try {
+    const c = await caches.open(cacheName);
+    const hit = await c.match(CH_URL);
+    if (hit) { buf = await hit.arrayBuffer(); log("캐시된 Chronos-3 " + CH_SIZE + " 사용", "mut"); }
+  } catch (e) {}
+  if (!buf) {
+    setState("Chronos-3 모델 내려받는 중 (513MB, 첫 실행만)…", 3);
+    const res = await fetch(CH_URL);
+    if (!res.ok) throw new Error("모델 다운로드 실패 " + res.status);
+    buf = await res.arrayBuffer();
+    try { const c = await caches.open(cacheName); await c.put(CH_URL, new Response(buf)); } catch (e) {}
+  }
+  setState("Chronos-3 세션 준비 중…", 6);
+  chSess = await ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
+  buf = null;   // 원본 바이트는 세션 생성 후 해제
+  $("pillModel").innerHTML = "model <b>chronos-3-" + CH_SIZE + "</b>";
+  $("pillModel").className = "pill ok";
+  log("Chronos-3 " + CH_SIZE + " 준비 완료", "ok");
+  updateRam();
+  return chSess;
+}
+
+async function predictPath(closes, steps) {
+  const sess = await ensureSession(() => {});
+  const L = Math.min(closes.length, CH_CTX);
+  const ctx = new Float32Array(L);
+  for (let i = 0; i < L; i++) ctx[i] = closes[closes.length - L + i];
+  const T = (t, a, d) => new ort.Tensor(t, a, d);
+  const feeds = {
+    context: T("float32", ctx, [1, L]),
+    group_ids: T("int64", BigInt64Array.from([0n]), [1]),
+    attention_mask: T("float32", new Float32Array(L).fill(1), [1, L]),
+    future_covariates: T("float32", new Float32Array(CH_H), [1, CH_H]),
+    future_covariates_mask: T("float32", new Float32Array(CH_H), [1, CH_H]),
+    text_embeds: T("float32", new Float32Array(CH_TEXT), [1, 1, CH_TEXT]),
+    text_mask: T("float32", new Float32Array(1), [1, 1]),
+  };
+  const out = await sess.run(feeds);
+  const q = out[Object.keys(out)[0]];
+  const per = q.dims[2];
+  const path = [];
+  for (let s = 1; s <= steps; s++) path.push(q.data[CH_Q50 * per + (s - 1)]);
+  return path;
+}
+
+/* ================= 스캔 ================= */
+const ST = {
+  running: false, stop: false, market: "KOSPI", baseDate: null,
+  threshold: 5, scope: 500, done: 0, total: 0, pass: 0, fail: 0,
+  results: [], t0: 0,
+};
+const BATCH = 40;        // 사용자 요청: 40개씩 묶어 병렬 처리
+const FETCH_CONC = 6;    // 배치 안에서 동시에 받는 데이터 요청 수
+
+function setState(text, pct) {
+  $("hintState").textContent = text;
+  if (Number.isFinite(pct)) $("prog").style.width = clamp(pct, 0, 100) + "%";
+}
+function bumpStats() {
+  $("sDone").textContent = ST.done;
+  $("sTotal").textContent = ST.total;
+  $("sPass").textContent = ST.pass;
+  $("sFail").textContent = ST.fail;
+  const el = ST.done > 0 ? (performance.now() - ST.t0) / 1000 : 0;
+  const per = ST.done > 0 ? el / ST.done : 0;
+  const remain = Math.max(0, (ST.total - ST.done) * per);
+  $("sEta").textContent = ST.done > 0 ? Math.round(remain / 60) + "분 " + Math.round(remain % 60) + "초" : "—";
+}
+
+function renderResults() {
+  const onlyPass = $("onlyPass").checked;
+  const th = ST.threshold;
+  const list = ST.results
+    .filter((r) => (onlyPass ? r.pct >= th : true))
+    .sort((a, b) => b.pct - a.pct);
+  $("tagRes").textContent = list.length + "종목";
+  if (!list.length) {
+    $("rows").innerHTML = '<tr><td colspan="5" class="empty">조건을 넘은 종목이 없습니다.</td></tr>';
+    return;
+  }
+  $("rows").innerHTML = list
+    .map((r, i) => `<tr>
+      <td>${i + 1}</td>
+      <td><span class="name">${r.name}</span><span class="code">${r.code}</span></td>
+      <td>${fmtPrice(r.last)}</td>
+      <td>${fmtPrice(r.pred)}</td>
+      <td class="${r.pct >= 0 ? "up" : "dn"}">${fmtPct(r.pct)}</td>
+    </tr>`)
+    .join("");
+}
+
+async function scan() {
+  if (ST.running) return;
+  ST.running = true; ST.stop = false;
+  ST.done = 0; ST.pass = 0; ST.fail = 0; ST.results = []; ST.t0 = performance.now();
+  $("btnStart").disabled = true; $("btnStop").disabled = false;
+  $("tagState").textContent = "준비";
+  $("pillData").innerHTML = "data <b>수집 중</b>";
+  renderResults();
+
+  try {
+    // 1) 모델
+    await ensureSession(setState);
+    // 2) 종목 목록
+    setState("종목 목록 불러오는 중…", 8);
+    const cap = Number($("scope").value) || 0;
+    const uni = await loadUniverse(ST.market, cap, (n) => setState(`종목 목록 ${n}개…`, 8));
+    if (!uni.length) throw new Error("종목 목록을 받지 못했습니다 (프록시 한도일 수 있습니다)");
+    ST.total = uni.length;
+    $("pillData").innerHTML = `data <b>${ST.market}</b> ${ST.total}종목`;
+    $("pillData").className = "pill ok";
+    log(`${ST.market} ${ST.total}종목 스캔 시작 · 기준일 ${ymd(ST.baseDate)} · 목표 +${ST.threshold}%`, "ok");
+    bumpStats();
+
+    // 3) 40개씩 배치
+    for (let i = 0; i < uni.length; i += BATCH) {
+      if (ST.stop) { log("사용자 중지", "warn"); break; }
+      const batch = uni.slice(i, i + BATCH);
+      setState(`배치 ${Math.floor(i / BATCH) + 1} · ${i + 1}~${i + batch.length}번째 종목 데이터 수집`, 8 + (i / ST.total) * 90);
+
+      // 배치 안에서 데이터는 병렬로
+      const loaded = [];
+      let cursor = 0;
+      const workers = Array.from({ length: Math.min(FETCH_CONC, batch.length) }, async () => {
+        while (cursor < batch.length) {
+          const k = cursor++;
+          const s = batch[k];
+          try {
+            const rows = await fetchCloses(s.code, ST.market, ST.baseDate);
+            loaded[k] = { ...s, closes: rows.map((x) => x.c), last: rows[rows.length - 1].c };
+          } catch (e) {
+            loaded[k] = { ...s, err: e.message || "데이터 실패" };
+          }
+        }
+      });
+      await Promise.all(workers);
+
+      // 예측은 같은 세션으로 차례로
+      for (let k = 0; k < loaded.length; k++) {
+        if (ST.stop) break;
+        const s = loaded[k];
+        ST.done++;
+        if (!s || s.err || !s.closes || s.closes.length < 80) {
+          ST.fail++;
+          bumpStats();
+          continue;
+        }
+        try {
+          const path = await predictPath(s.closes, 5);
+          const pred = path[4];
+          if (!Number.isFinite(pred) || !Number.isFinite(s.last) || s.last <= 0) { ST.fail++; bumpStats(); continue; }
+          const pct = (pred / s.last - 1) * 100;
+          ST.results.push({ code: s.code, name: s.name, last: s.last, pred, pct });
+          if (pct >= ST.threshold) {
+            ST.pass++;
+            log(`통과 ${s.name} (${s.code}) ${fmtPrice(s.last)} → ${fmtPrice(pred)} (${fmtPct(pct)})`, "ok");
+            renderResults();
+          }
+          bumpStats();
+          await yieldUI();
+        } catch (e) {
+          ST.fail++;
+          bumpStats();
+        }
+      }
+      $("prog").style.width = clamp(8 + ((i + batch.length) / ST.total) * 90, 0, 99) + "%";
+      renderResults();
+      updateRam();
+    }
+
+    setState(ST.stop ? "중지됨" : "스캔 완료", 100);
+    $("tagState").textContent = ST.stop ? "중지" : "완료";
+    log(`스캔 끝 · ${ST.done}종목 처리 · 통과 ${ST.pass} · 실패 ${ST.fail} · ${Math.round((performance.now() - ST.t0) / 1000)}초`, "ok");
+  } catch (e) {
+    log("오류: " + (e && e.message ? e.message : String(e)), "err");
+    setState("실패: " + (e && e.message ? e.message : "알 수 없는 오류"));
+    $("tagState").textContent = "실패";
+  } finally {
+    ST.running = false;
+    $("btnStart").disabled = false;
+    $("btnStop").disabled = true;
+    renderResults();
+    updateRam();
+  }
+}
+
+/* ================= 초기화 ================= */
+function initDates() {
+  const t = new Date();
+  // 기준일 기본값: 오늘(장 마감 데이터까지 반영)
+  const p = (n) => String(n).padStart(2, "0");
+  $("baseDate").value = `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
+  $("baseDate").max = $("baseDate").value;
+}
+
+$("segMarket").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-m]");
+  if (!b || ST.running) return;
+  ST.market = b.dataset.m;
+  [...$("segMarket").children].forEach((x) => x.classList.toggle("on", x === b));
+  log(`시장 선택: ${ST.market}`, "mut");
+});
+
+$("btnStart").addEventListener("click", () => {
+  const d = $("baseDate").value;
+  if (!d) { alert("기준일을 선택하세요."); return; }
+  ST.baseDate = new Date(d + "T00:00:00");
+  ST.threshold = Number($("threshold").value) || 0;
+  ST.scope = Number($("scope").value) || 0;
+  if (ST.threshold <= -50 || ST.threshold > 100) { alert("목표 상승률을 -50~100 사이로 넣어 주세요."); return; }
+  scan();
+});
+$("btnStop").addEventListener("click", () => { ST.stop = true; log("중지 요청…", "warn"); });
+$("onlyPass").addEventListener("change", renderResults);
+$("btnCsv").addEventListener("click", () => {
+  const rows = ST.results.slice().sort((a, b) => b.pct - a.pct);
+  const csv = ["코드,종목명,마지막종가,5일후예측,상승률(%)"]
+    .concat(rows.map((r) => `${r.code},${r.name},${r.last},${r.pred.toFixed(2)},${r.pct.toFixed(2)}`))
+    .join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `chronos_scan_${ST.market}_${ymd(ST.baseDate || new Date())}.csv`;
+  a.click();
+});
+
+window.addEventListener("error", (e) => log("스크립트 오류: " + e.message + " (" + (e.filename || "").split("/").pop() + ":" + e.lineno + ")", "err"));
+window.addEventListener("unhandledrejection", (e) => log("처리되지 않은 오류: " + ((e.reason && e.reason.message) || e.reason), "err"));
+
+initDates();
+updateRam();
+setInterval(updateRam, 4000);
+log("시장과 기준일, 목표 상승률을 정하고 스캔을 시작하세요. 자동으로 실행되지 않습니다.", "mut");
+
+/* 옛 캐시 방지: 배포본과 다르면 한 번 새로고침 */
+(async () => {
+  try {
+    const r = await fetch("version.txt?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) return;
+    const v = (await r.text()).trim();
+    if (!v || v === BUILD) return;
+    const key = "sf_reload_" + v;
+    if (sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, "1");
+    const u = new URL(location.href);
+    u.searchParams.set("v", v);
+    location.replace(u.toString());
+  } catch (e) {}
+})();
+</script>
+</body>
+</html>
