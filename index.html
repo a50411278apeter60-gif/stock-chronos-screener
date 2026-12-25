@@ -92,6 +92,15 @@
         <input type="number" id="threshold" value="5" step="0.5" min="-50" max="100">
       </div>
       <div class="fld">
+        <label>동시 요청 수</label>
+        <select id="conc">
+          <option value="8">8 (느림)</option>
+          <option value="16" selected>16 (보통)</option>
+          <option value="24">24 (빠름)</option>
+          <option value="32">32 (최대)</option>
+        </select>
+      </div>
+      <div class="fld">
         <label>모델 크기</label>
         <select id="chSize">
           <option value="tiny">tiny</option>
@@ -161,7 +170,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.03";
+const BUILD = "2026-12-25.04";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -229,25 +238,34 @@ function pickJson(text) {
   if (c >= 0 && d > c) { try { return JSON.parse(s.slice(c, d + 1)); } catch (e) {} }
   return null;
 }
+// 프록시 3개에 동시에 던져 가장 먼저 성공한 응답을 쓴다(순차 대기 없음).
+const RACE = 3;
 async function fetchJson(url, timeoutMs) {
+  const order = proxyOrder();
+  const groups = [];
+  for (let i = 0; i < order.length; i += RACE) groups.push(order.slice(i, i + RACE));
   let lastErr = null;
-  for (const p of proxyOrder()) {
+  for (const g of groups) {
     try {
-      const ctrl = new AbortController();
-      const to = setTimeout(() => ctrl.abort(), timeoutMs || 20000);
-      const res = await fetch(p.build(url), { signal: ctrl.signal, cache: "no-store" });
-      clearTimeout(to);
-      if (!res.ok) throw new Error(p.name + " " + res.status);
-      const txt = await res.text();
-      let data = pickJson(txt);
-      if (data == null) throw new Error(p.name + " 형식 오류");
-      proxyCursor = (PROXIES.findIndex((x) => x.name === p.name) + 1) % PROXIES.length;
+      const data = await Promise.any(g.map(async (p) => {
+        const ctrl = new AbortController();
+        const to = setTimeout(() => ctrl.abort(), timeoutMs || 8000);
+        try {
+          const res = await fetch(p.build(url), { signal: ctrl.signal, cache: "no-store" });
+          if (!res.ok) throw new Error(p.name + " " + res.status);
+          const txt = await res.text();
+          const d = pickJson(txt);
+          if (d == null) throw new Error(p.name + " 형식 오류");
+          proxyCursor = (PROXIES.findIndex((x) => x.name === p.name) + 1) % PROXIES.length;
+          return d;
+        } finally { clearTimeout(to); }
+      }));
       return data;
     } catch (e) {
-      lastErr = e;
+      lastErr = (e && e.errors && e.errors[0]) || e;
     }
   }
-  throw new Error(lastErr && lastErr.message ? lastErr.message : "요청 실패");
+  throw new Error((lastErr && lastErr.message) || "요청 실패");
 }
 
 /* ================= 시장 종목 목록 ================= */
@@ -286,13 +304,20 @@ function ymd(d) {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}`;
 }
 async function fetchCloses(code, market, baseDate) {
+  const ck = code + "|" + ymd(baseDate);
+  if (CLOSE_CACHE.has(ck)) return CLOSE_CACHE.get(ck);
+  const got = await fetchClosesRaw(code, market, baseDate);
+  CLOSE_CACHE.set(ck, got);
+  return got;
+}
+async function fetchClosesRaw(code, market, baseDate) {
   const end = new Date(baseDate.getTime());
   const start = new Date(baseDate.getTime());
   start.setFullYear(start.getFullYear() - 10);
   // 1순위: 네이버 일봉(가볍고 빠름)
   try {
     const url = `https://api.stock.naver.com/chart/domestic/item/${code}/day?startDateTime=${ymd(start)}&endDateTime=${ymd(end)}`;
-    const arr = await fetchJson(url, 20000);
+    const arr = await fetchJson(url, 9000);
     if (Array.isArray(arr) && arr.length >= 120) {
       return arr
         .filter((x) => Number.isFinite(Number(x.closePrice)))
@@ -303,7 +328,7 @@ async function fetchCloses(code, market, baseDate) {
   // 2순위: 야후 차트
   const sym = code + (market === "KOSDAQ" ? ".KQ" : ".KS");
   const y = `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=10y&interval=1d`;
-  const j = await fetchJson(y, 25000);
+  const j = await fetchJson(y, 9000);
   const r = j && j.chart && j.chart.result && j.chart.result[0];
   if (!r || !r.timestamp) throw new Error("가격 없음");
   const q = r.indicators.quote[0];
@@ -403,7 +428,8 @@ const ST = {
   results: [], t0: 0,
 };
 const BATCH = 40;        // 사용자 요청: 40개씩 묶어 병렬 처리
-const FETCH_CONC = 6;    // 배치 안에서 동시에 받는 데이터 요청 수
+let FETCH_CONC = 16;     // 배치 안에서 동시에 받는 데이터 요청 수
+const CLOSE_CACHE = new Map();   // code|기준일 → closes (같은 세션 재스캔은 즉시)
 
 function setState(text, pct) {
   $("hintState").textContent = text;
@@ -568,11 +594,13 @@ $("btnStart").addEventListener("click", () => {
   ST.baseDate = new Date(d + "T00:00:00");
   ST.threshold = Number($("threshold").value) || 0;
   ST.scope = Number($("scope").value) || 0;
+  FETCH_CONC = Number($("conc").value) || 16;
   if (ST.threshold <= -50 || ST.threshold > 100) { alert("목표 상승률을 -50~100 사이로 넣어 주세요."); return; }
   scan();
 });
 $("btnStop").addEventListener("click", () => { ST.stop = true; log("중지 요청…", "warn"); });
 $("baseDate").addEventListener("change", syncTargetLabel);
+$("conc").addEventListener("change", () => { FETCH_CONC = Number($("conc").value) || 16; log(`동시 요청 ${FETCH_CONC}개`, "mut"); });
 $("onlyPass").addEventListener("change", renderResults);
 $("btnCsv").addEventListener("click", () => {
   const rows = ST.results.slice().sort((a, b) => b.pct - a.pct);
