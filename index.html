@@ -169,7 +169,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.06";
+const BUILD = "2026-12-25.08";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -183,7 +183,6 @@ function log(msg, kind) {
 $("buildNo").textContent = BUILD;
 
 /* ================= 공통 유틸 ================= */
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const yieldUI = () => new Promise((r) => setTimeout(r, 0));
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 function fmtInt(v) { return Number.isFinite(v) ? Math.round(v).toLocaleString("ko-KR") : "—"; }
@@ -221,6 +220,11 @@ const PROXIES = [
   { name: "jina", build: (u) => "https://r.jina.ai/" + u },
   { name: "allorigins-get", build: (u) => "https://api.allorigins.win/get?url=" + encodeURIComponent(u) },
   { name: "corsproxy", build: (u) => "https://corsproxy.io/?url=" + encodeURIComponent(u) },
+  { name: "corseu", build: (u) => "https://cors.eu.org/" + u },
+  { name: "whatever", build: (u) => "https://whateverorigin.org/get?url=" + encodeURIComponent(u) },
+  { name: "thingproxy", build: (u) => "https://thingproxy.freeboard.io/fetch/" + u },
+  { name: "isomorphic", build: (u) => "https://cors.isomorphic-git.org/" + u },
+  { name: "workersdev", build: (u) => "https://test.cors.workers.dev/?" + u },
 ];
 let proxyCursor = 0;
 function proxyOrder() {
@@ -237,34 +241,58 @@ function pickJson(text) {
   if (c >= 0 && d > c) { try { return JSON.parse(s.slice(c, d + 1)); } catch (e) {} }
   return null;
 }
-// 프록시 3개에 동시에 던져 가장 먼저 성공한 응답을 쓴다(순차 대기 없음).
-const RACE = 5;
-async function fetchJson(url, timeoutMs) {
-  const order = proxyOrder();
-  const groups = [];
-  for (let i = 0; i < order.length; i += RACE) groups.push(order.slice(i, i + RACE));
-  let lastErr = null;
-  for (const g of groups) {
-    try {
-      const data = await Promise.any(g.map(async (p) => {
-        const ctrl = new AbortController();
-        const to = setTimeout(() => ctrl.abort(), timeoutMs || 8000);
-        try {
-          const res = await fetch(p.build(url), { signal: ctrl.signal, cache: "no-store" });
-          if (!res.ok) throw new Error(p.name + " " + res.status);
-          const txt = await res.text();
-          const d = pickJson(txt);
-          if (d == null) throw new Error(p.name + " 형식 오류");
-          proxyCursor = (PROXIES.findIndex((x) => x.name === p.name) + 1) % PROXIES.length;
-          return d;
-        } finally { clearTimeout(to); }
-      }));
-      return data;
-    } catch (e) {
-      lastErr = (e && e.errors && e.errors[0]) || e;
-    }
+// 프록시별 동시 요청 상한 + 429/5xx 쿨다운 스케줄러
+const PROXY_LIMIT = 4;        // 프록시 한 개에 동시에 보내는 최대 요청 수
+const PROXY_COOL = 20000;     // 429/5xx 뒤 쉬는 시간(ms)
+const PS = {};
+function pstate(n) { return PS[n] || (PS[n] = { inflight: 0, cool: 0, ok: 0, fail: 0 }); }
+function pickProxy(exclude) {
+  const now = Date.now();
+  let best = null, bestLoad = 1e9;
+  for (const p of PROXIES) {
+    if (exclude && exclude.has(p.name)) continue;
+    const st = pstate(p.name);
+    if (st.cool > now) continue;
+    if (st.inflight >= PROXY_LIMIT) continue;
+    if (st.inflight < bestLoad) { best = p; bestLoad = st.inflight; }
   }
-  throw new Error((lastErr && lastErr.message) || "요청 실패");
+  return best;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function viaProxy(p, url, timeoutMs) {
+  const st = pstate(p.name);
+  st.inflight++;
+  const ctrl = new AbortController();
+  const to = setTimeout(() => ctrl.abort(), timeoutMs || 9000);
+  try {
+    const res = await fetch(p.build(url), { signal: ctrl.signal, cache: "no-store" });
+    if (res.status === 429 || res.status === 403 || res.status >= 500) {
+      st.cool = Date.now() + PROXY_COOL; st.fail++;
+      throw new Error(p.name + " " + res.status);
+    }
+    if (!res.ok) { st.fail++; throw new Error(p.name + " " + res.status); }
+    const txt = await res.text();
+    const d = pickJson(txt);
+    if (d == null) { st.fail++; throw new Error(p.name + " 형식 오류"); }
+    st.ok++;
+    return d;
+  } finally { clearTimeout(to); st.inflight--; }
+}
+async function fetchJson(url, timeoutMs) {
+  const tried = new Set();
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const p = pickProxy(tried);
+    if (!p) {
+      // 모든 프록시가 쿨다운이면 잠시 기다렸다가 다시 시도
+      if (attempt > 6) break;
+      await sleep(400 + attempt * 300);
+      tried.clear();
+      continue;
+    }
+    try { return await viaProxy(p, url, timeoutMs); }
+    catch (e) { tried.add(p.name); }
+  }
+  throw new Error("프록시 실패");
 }
 
 /* ================= 시장 종목 목록 ================= */
