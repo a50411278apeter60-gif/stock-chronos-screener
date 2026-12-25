@@ -170,7 +170,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.28";
+const BUILD = "2026-12-25.29";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -639,7 +639,8 @@ async function ensureSession(setState, size) {
 
 async function predictPath(closes, steps, size) {
   const sess = await ensureSession(() => {}, size);
-  const L = Math.min(closes.length, CH_CTX);
+  // 이 모델은 문맥 길이가 패치 크기(16)의 배수여야 한다. 아니면 추론이 실패한다.
+  const L = Math.max(16, Math.floor(Math.min(closes.length, CH_CTX) / 16) * 16);
   const ctx = new Float32Array(L);
   for (let i = 0; i < L; i++) ctx[i] = closes[closes.length - L + i];
   const T = (t, a, d) => new ort.Tensor(t, a, d);
