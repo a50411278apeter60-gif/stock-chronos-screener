@@ -171,7 +171,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.20";
+const BUILD = "2026-12-25.21";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -511,10 +511,17 @@ function parseFchart(txt) {
   return out;
 }
 async function naverRange(code, from, to) {
-  const url = `https://fchart.stock.naver.com/siseJson.nhn?symbol=${code}&requestType=1&startTime=${ymd(from)}&endTime=${ymd(to)}&timeframe=day`;
-  const txt = await fetchText(url, 20000);
-  const out = parseFchart(txt);
-  if (out.length < 5) throw new Error("fchart 형식 오류");
+  // 네이버 일봉 JSON(배열). 프록시가 HTML이 아닌 응답도 그대로 넘겨주므로 가장 안정적이다.
+  const url = `https://api.stock.naver.com/chart/domestic/item/${code}/day?startDateTime=${ymd(from)}&endDateTime=${ymd(to)}`;
+  const arr = await fetchJson(url, 24000);
+  const list = Array.isArray(arr) ? arr : (arr && (arr.priceList || arr.chartPriceList)) || [];
+  const out = [];
+  for (const b of list) {
+    const d = String((b && (b.localDate || b.date)) || "").replace(/-/g, "");
+    const c = Number(b && (b.closePrice != null ? b.closePrice : b.close));
+    if (d.length === 8 && Number.isFinite(c) && c > 0) out.push({ d, c });
+  }
+  if (out.length < 5) throw new Error("차트 형식 오류");
   return out;
 }
 function mergeBars(a, b) {
