@@ -169,7 +169,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.11";
+const BUILD = "2026-12-25.12";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -694,6 +694,25 @@ async function prefetchAll() {
   log(`미리 받기 완료 · ${done}종목 저장 (다음 스캔은 즉시)`, "ok");
 }
 setTimeout(prefetchAll, 3000);
+
+async function diagProxies() {
+  const u = "https://api.stock.naver.com/chart/domestic/item/005930/day?startDateTime=20160101&endDateTime=" + ymd(new Date());
+  log("프록시 진단 시작 (삼성전자 10년 일봉 1건씩)", "mut");
+  await Promise.all(PROXIES.map(async (p) => {
+    const t0 = performance.now();
+    try {
+      const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 15000);
+      const r = await fetch(p.build(u), { signal: ctrl.signal, cache: "no-store" });
+      const txt = await r.text(); clearTimeout(to);
+      const d = pickJson(txt);
+      const ok = r.ok && Array.isArray(d) && d.length > 100;
+      log(`진단 ${p.name}: http ${r.status} · ${(txt.length / 1024).toFixed(0)}KB · ${((performance.now() - t0) / 1000).toFixed(1)}초 · ${ok ? "성공(" + d.length + "봉)" : "실패(" + (txt.slice(0, 40).replace(/\s+/g, " ")) + ")"}`, ok ? "ok" : "warn");
+    } catch (e) {
+      log(`진단 ${p.name}: ${e.name === "AbortError" ? "시간초과" : (e.message || "네트워크 오류")} · ${((performance.now() - t0) / 1000).toFixed(1)}초`, "warn");
+    }
+  }));
+}
+if (/[?&]diag=1/.test(location.search)) setTimeout(diagProxies, 1500);
 
 $("btnStart").addEventListener("click", () => {
   const d = $("baseDate").value;
