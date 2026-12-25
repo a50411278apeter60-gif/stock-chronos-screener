@@ -88,6 +88,7 @@
       </div>
       <div class="fld">
         <label>목표 상승률 (%) · 1주일</label>
+        <div class="hint" id="hintTarget" style="margin-top:5px"></div>
         <input type="number" id="threshold" value="5" step="0.5" min="-50" max="100">
       </div>
       <div class="fld">
@@ -104,7 +105,7 @@
     <div class="row">
       <button class="btn primary" id="btnStart">스캔 시작</button>
       <button class="btn ghost" id="btnStop" disabled>중지</button>
-      <span class="hint" id="hintTop">예측 기간은 기준일 다음 5영업일(1주일)입니다. 40종목씩 묶어 병렬로 데이터를 받고, 같은 모델로 차례로 예측합니다.</span>
+      <span class="hint" id="hintTop">예측은 기준일부터 5영업일이고, 화면의 목표일은 기준일에서 딱 일주일(7일) 뒤입니다. 40종목씩 묶어 병렬로 데이터를 받고, 같은 모델로 차례로 예측합니다.</span>
     </div>
     <div class="hint">
       모델: amazon/chronos-3-small (ONNX, 제로샷) · 첫 실행 때 약 513MB를 한 번 내려받아 브라우저에 저장합니다.
@@ -135,7 +136,7 @@
     <div style="overflow:auto;max-height:60vh;margin-top:10px">
       <table>
         <thead>
-          <tr><th>#</th><th>종목</th><th>마지막 종가</th><th>5일 후 예측</th><th>상승률</th></tr>
+          <tr><th>#</th><th>종목</th><th>마지막 종가</th><th id="thPred">예측</th><th>상승률</th></tr>
         </thead>
         <tbody id="rows"><tr><td colspan="5" class="empty">아직 결과가 없습니다.</td></tr></tbody>
       </table>
@@ -151,7 +152,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.01";
+const BUILD = "2026-12-25.02";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -171,6 +172,23 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 function fmtInt(v) { return Number.isFinite(v) ? Math.round(v).toLocaleString("ko-KR") : "—"; }
 function fmtPct(v) { return Number.isFinite(v) ? (v > 0 ? "+" : "") + v.toFixed(2) + "%" : "—"; }
 function fmtPrice(v) { return Number.isFinite(v) ? v.toLocaleString("ko-KR", { maximumFractionDigits: 0 }) : "—"; }
+// 목표일은 '기준일 + 7일(일주일)'로 고정 표시. 예측 자체는 5영업일.
+function targetDate(base) {
+  const d = new Date((base || new Date()).getTime());
+  d.setDate(d.getDate() + 7);
+  return d;
+}
+function targetLabel() {
+  const b = $("baseDate") && $("baseDate").value ? new Date($("baseDate").value + "T00:00:00") : null;
+  const t = targetDate(b);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
+}
+function syncTargetLabel() {
+  const lbl = targetLabel();
+  if ($("hintTarget")) $("hintTarget").textContent = `목표일 ${lbl} (기준일 +7일)`;
+  if ($("thPred")) $("thPred").textContent = `예측 (${lbl})`;
+}
 function updateRam() {
   try {
     const m = performance.memory;
@@ -428,7 +446,7 @@ async function scan() {
     ST.total = uni.length;
     $("pillData").innerHTML = `data <b>${ST.market}</b> ${ST.total}종목`;
     $("pillData").className = "pill ok";
-    log(`${ST.market} ${ST.total}종목 스캔 시작 · 기준일 ${ymd(ST.baseDate)} · 목표 +${ST.threshold}%`, "ok");
+    log(`${ST.market} ${ST.total}종목 스캔 시작 · 기준일 ${ymd(ST.baseDate)} · 목표일 ${targetLabel()} (5영업일 예측) · 목표 +${ST.threshold}%`, "ok");
     bumpStats();
 
     // 3) 40개씩 배치
@@ -530,10 +548,11 @@ $("btnStart").addEventListener("click", () => {
   scan();
 });
 $("btnStop").addEventListener("click", () => { ST.stop = true; log("중지 요청…", "warn"); });
+$("baseDate").addEventListener("change", syncTargetLabel);
 $("onlyPass").addEventListener("change", renderResults);
 $("btnCsv").addEventListener("click", () => {
   const rows = ST.results.slice().sort((a, b) => b.pct - a.pct);
-  const csv = ["코드,종목명,마지막종가,5일후예측,상승률(%)"]
+  const csv = [`코드,종목명,마지막종가,예측(${targetLabel()}),상승률(%)`]
     .concat(rows.map((r) => `${r.code},${r.name},${r.last},${r.pred.toFixed(2)},${r.pct.toFixed(2)}`))
     .join("\n");
   const a = document.createElement("a");
@@ -546,6 +565,7 @@ window.addEventListener("error", (e) => log("스크립트 오류: " + e.message 
 window.addEventListener("unhandledrejection", (e) => log("처리되지 않은 오류: " + ((e.reason && e.reason.message) || e.reason), "err"));
 
 initDates();
+syncTargetLabel();
 updateRam();
 setInterval(updateRam, 4000);
 log("시장과 기준일, 목표 상승률을 정하고 스캔을 시작하세요. 자동으로 실행되지 않습니다.", "mut");
