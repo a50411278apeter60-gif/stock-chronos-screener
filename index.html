@@ -171,7 +171,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.17";
+const BUILD = "2026-12-25.18";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -252,11 +252,11 @@ function bucket(name) {
   const rate = PROXY_RATE[name] || 6;
   return BUCKETS[name] || (BUCKETS[name] = { rate, tokens: rate, last: Date.now() });
 }
-function waitForToken(name) {
+function waitForToken(name, peek) {
   const b = bucket(name), now = Date.now();
   b.tokens = Math.min(b.rate, b.tokens + ((now - b.last) / 60000) * b.rate);
   b.last = now;
-  if (b.tokens >= 1) { b.tokens -= 1; return 0; }
+  if (b.tokens >= 1) { if (!peek) b.tokens -= 1; return 0; }
   return Math.ceil(((1 - b.tokens) / b.rate) * 60000);
 }
 function totalRatePerMin() {
@@ -326,8 +326,9 @@ async function fetchText(url, timeoutMs) {
   for (let attempt = 0; attempt < 6; attempt++) {
     const p = pickProxy(null);
     if (!p) { await sleep(500 + attempt * 400); continue; }
-    const wait = waitForToken(p.name);
-    if (wait > 0) { await sleep(Math.min(wait, 3000)); continue; }
+    const wait = waitForToken(p.name, true);
+    if (wait > 0) { await sleep(Math.min(wait, 5000)); continue; }
+    waitForToken(p.name);
     const st = pstate(p.name); st.inflight++;
     const ctrl = new AbortController();
     const to = setTimeout(() => ctrl.abort(), Math.max(timeoutMs || 0, 20000));
@@ -353,18 +354,28 @@ async function fetchText(url, timeoutMs) {
 }
 async function fetchJson(url, timeoutMs) {
   const tried = new Set();
-  for (let attempt = 0; attempt < 8; attempt++) {
+  let fails = 0, guard = 0;
+  while (fails < 8 && guard++ < 400) {
     const p = pickProxy(tried);
     if (!p) {
-      // 모든 프록시가 쿨다운이면 잠시 기다렸다가 다시 시도
-      if (attempt > 6) break;
-      await sleep(400 + attempt * 300);
-      tried.clear();
-      continue;
+      // 모든 프록시가 쿨다운/한도 대기 중 → 가장 빨리 풀리는 시간만큼 정확히 기다린다
+      let soonest = Infinity;
+      for (const q of PROXIES) {
+        if (tried.has(q.name)) continue;
+        const st = pstate(q.name);
+        const byCool = Math.max(0, st.cool - Date.now());
+        const byTok = waitForToken(q.name, true);
+        soonest = Math.min(soonest, Math.max(byCool, byTok));
+      }
+      if (!Number.isFinite(soonest)) { tried.clear(); await sleep(500); fails++; continue; }
+      await sleep(Math.max(120, Math.min(soonest, 6000)));
+      continue;   // 대기는 실패로 세지 않는다
     }
-    if (p.name === "jina") await rlGate();
+    // 토큰이 없으면 그 프록시는 건너뛰고(대기), 토큰이 있는 다른 프록시를 쓴다
+    if (waitForToken(p.name, true) > 0) { tried.add(p.name); continue; }
+    waitForToken(p.name);   // 토큰 소비(한도 준수)
     try { return await viaProxy(p, url, timeoutMs); }
-    catch (e) { tried.add(p.name); LAST_ERR = (e && (e.name === "AbortError" ? p.name + " 시간초과" : e.message)) || String(e); }
+    catch (e) { tried.add(p.name); fails++; LAST_ERR = (e && (e.name === "AbortError" ? p.name + " 시간초과" : e.message)) || String(e); }
   }
   throw new Error("프록시 실패 · 마지막 오류: " + (LAST_ERR || "없음"));
 }
