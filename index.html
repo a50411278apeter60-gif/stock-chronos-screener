@@ -65,7 +65,7 @@
 <body>
 <header>
   <h1>Chronos 주간 상승 스캐너</h1>
-  <span class="pill" id="pillModel">model <b>준비 전</b></span>
+  <span class="pill" id="pillModel">상태 <b>대기</b></span>
   <span class="pill" id="pillData">data <b>—</b></span>
   <span class="sp"></span>
   <span class="pill" id="pillRam">RAM —</span>
@@ -92,6 +92,15 @@
         <input type="number" id="threshold" value="5" step="0.5" min="-50" max="100">
       </div>
       <div class="fld">
+        <label>모델 크기</label>
+        <select id="chSize">
+          <option value="tiny">tiny</option>
+          <option value="mini">mini</option>
+          <option value="small" selected>small</option>
+          <option value="base">base</option>
+        </select>
+      </div>
+      <div class="fld">
         <label>스캔 범위 (시가총액 순)</label>
         <select id="scope">
           <option value="40">상위 40종목 (빠른 확인)</option>
@@ -107,8 +116,8 @@
       <button class="btn ghost" id="btnStop" disabled>중지</button>
       <span class="hint" id="hintTop">예측은 기준일부터 5영업일이고, 화면의 목표일은 기준일에서 딱 일주일(7일) 뒤입니다. 40종목씩 묶어 병렬로 데이터를 받고, 같은 모델로 차례로 예측합니다.</span>
     </div>
-    <div class="hint">
-      모델: amazon/chronos-3-small (ONNX, 제로샷) · 첫 실행 때 약 513MB를 한 번 내려받아 브라우저에 저장합니다.
+    <div class="hint" id="hintModel">
+      첫 실행 때 모델 파일(크기별 76MB~1.66GB)을 한 번 내려받아 브라우저에 저장합니다.
       예측은 종가 흐름만 사용하며, 목표 상승률을 넘는 종목만 결과에 남깁니다.
     </div>
   </div>
@@ -152,7 +161,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.02";
+const BUILD = "2026-12-25.03";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -279,12 +288,12 @@ function ymd(d) {
 async function fetchCloses(code, market, baseDate) {
   const end = new Date(baseDate.getTime());
   const start = new Date(baseDate.getTime());
-  start.setFullYear(start.getFullYear() - 2);
+  start.setFullYear(start.getFullYear() - 10);
   // 1순위: 네이버 일봉(가볍고 빠름)
   try {
     const url = `https://api.stock.naver.com/chart/domestic/item/${code}/day?startDateTime=${ymd(start)}&endDateTime=${ymd(end)}`;
     const arr = await fetchJson(url, 20000);
-    if (Array.isArray(arr) && arr.length >= 60) {
+    if (Array.isArray(arr) && arr.length >= 120) {
       return arr
         .filter((x) => Number.isFinite(Number(x.closePrice)))
         .map((x) => ({ d: String(x.localDate), c: Number(x.closePrice) }))
@@ -293,7 +302,7 @@ async function fetchCloses(code, market, baseDate) {
   } catch (e) {}
   // 2순위: 야후 차트
   const sym = code + (market === "KOSDAQ" ? ".KQ" : ".KS");
-  const y = `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=2y&interval=1d`;
+  const y = `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=10y&interval=1d`;
   const j = await fetchJson(y, 25000);
   const r = j && j.chart && j.chart.result && j.chart.result[0];
   if (!r || !r.timestamp) throw new Error("가격 없음");
@@ -305,19 +314,24 @@ async function fetchCloses(code, market, baseDate) {
     const d = new Date(r.timestamp[i] * 1000);
     out.push({ d: ymd(d), c });
   }
-  if (out.length < 60) throw new Error("봉 부족");
+  if (out.length < 120) throw new Error("봉 부족");
   return out;
 }
 
 /* ================= Chronos-3 (ONNX) ================= */
 const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js";
-const CH_SIZE = "small";
-const CH_URL = `https://huggingface.co/OpenSTEF/chronos-3-onnx/resolve/main/chronos-3-${CH_SIZE}/chronos-3-${CH_SIZE}.onnx?download=true`;
+const CH_SIZES = ["tiny", "mini", "small", "base"];
+const CH_MB = { tiny: 76, mini: 141, small: 513, base: 1664 };
+const CH_URL = (sz) => `https://huggingface.co/OpenSTEF/chronos-3-onnx/resolve/main/chronos-3-${sz}/chronos-3-${sz}.onnx?download=true`;
+function chSize() {
+  const v = ($("chSize") && $("chSize").value) || "small";
+  return CH_SIZES.includes(v) ? v : "small";
+}
 const CH_Q50 = 51;          // native_quantiles(103개)에서 0.5 위치
 const CH_H = 672;           // 16 × 42 패치
 const CH_TEXT = 1024;
-const CH_CTX = 512;         // 문맥 512봉(약 2년)
-let chSess = null;
+const CH_CTX = 2560;        // 문맥 10년(연 252거래일 × 10)
+const CH_SESS = {};
 
 function loadScriptOnce(src) {
   return new Promise((res, rej) => {
@@ -326,39 +340,41 @@ function loadScriptOnce(src) {
     document.head.appendChild(el);
   });
 }
-async function ensureSession(setState) {
-  if (chSess) return chSess;
+async function ensureSession(setState, size) {
+  const sz = CH_SIZES.includes(size) ? size : chSize();
+  if (CH_SESS[sz]) return CH_SESS[sz];
   if (!window.ort) {
-    setState("onnxruntime-web 불러오는 중…", 2);
+    setState("예측 엔진 불러오는 중…", 2);
     await loadScriptOnce(ORT_CDN);
   }
   try { ort.env.wasm.numThreads = 1; } catch (e) {}
-  const cacheName = "chronos3-" + CH_SIZE + "-v1";
+  const url = CH_URL(sz);
+  const cacheName = "chronos3-" + sz + "-v1";
   let buf = null;
   try {
     const c = await caches.open(cacheName);
-    const hit = await c.match(CH_URL);
-    if (hit) { buf = await hit.arrayBuffer(); log("캐시된 Chronos-3 " + CH_SIZE + " 사용", "mut"); }
+    const hit = await c.match(url);
+    if (hit) { buf = await hit.arrayBuffer(); log(`저장된 모델 사용 (${sz})`, "mut"); }
   } catch (e) {}
   if (!buf) {
-    setState("Chronos-3 모델 내려받는 중 (513MB, 첫 실행만)…", 3);
-    const res = await fetch(CH_URL);
+    setState(`모델 내려받는 중 (${CH_MB[sz]}MB, 첫 실행만)…`, 3);
+    const res = await fetch(url);
     if (!res.ok) throw new Error("모델 다운로드 실패 " + res.status);
     buf = await res.arrayBuffer();
-    try { const c = await caches.open(cacheName); await c.put(CH_URL, new Response(buf)); } catch (e) {}
+    try { const c = await caches.open(cacheName); await c.put(url, new Response(buf)); } catch (e) {}
   }
-  setState("Chronos-3 세션 준비 중…", 6);
-  chSess = await ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
-  buf = null;   // 원본 바이트는 세션 생성 후 해제
-  $("pillModel").innerHTML = "model <b>chronos-3-" + CH_SIZE + "</b>";
+  setState("예측 엔진 준비 중…", 6);
+  CH_SESS[sz] = await ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
+  buf = null;
+  $("pillModel").innerHTML = `상태 <b>준비 완료 (${sz})</b>`;
   $("pillModel").className = "pill ok";
-  log("Chronos-3 " + CH_SIZE + " 준비 완료", "ok");
+  log(`모델 준비 완료 (${sz})`, "ok");
   updateRam();
-  return chSess;
+  return CH_SESS[sz];
 }
 
-async function predictPath(closes, steps) {
-  const sess = await ensureSession(() => {});
+async function predictPath(closes, steps, size) {
+  const sess = await ensureSession(() => {}, size);
   const L = Math.min(closes.length, CH_CTX);
   const ctx = new Float32Array(L);
   for (let i = 0; i < L; i++) ctx[i] = closes[closes.length - L + i];
@@ -436,8 +452,16 @@ async function scan() {
   renderResults();
 
   try {
-    // 1) 모델
-    await ensureSession(setState);
+    // 1) 모델 (선택한 크기 → 실패하면 한 단계씩 작은 크기)
+    const want = chSize();
+    const order = CH_SIZES.slice(0, CH_SIZES.indexOf(want) + 1).reverse();
+    let sz = null, lastErr = null;
+    for (const cand of order) {
+      try { await ensureSession(setState, cand); sz = cand; break; }
+      catch (e) { lastErr = e; log(`${cand} 준비 실패(${e.message || e}) → 더 작은 크기로 시도`, "warn"); }
+    }
+    if (!sz) throw new Error(lastErr && lastErr.message ? lastErr.message : "예측 엔진 준비 실패");
+    ST.size = sz;
     // 2) 종목 목록
     setState("종목 목록 불러오는 중…", 8);
     const cap = Number($("scope").value) || 0;
@@ -477,13 +501,13 @@ async function scan() {
         if (ST.stop) break;
         const s = loaded[k];
         ST.done++;
-        if (!s || s.err || !s.closes || s.closes.length < 80) {
+        if (!s || s.err || !s.closes || s.closes.length < 120) {
           ST.fail++;
           bumpStats();
           continue;
         }
         try {
-          const path = await predictPath(s.closes, 5);
+          const path = await predictPath(s.closes, 5, ST.size);
           const pred = path[4];
           if (!Number.isFinite(pred) || !Number.isFinite(s.last) || s.last <= 0) { ST.fail++; bumpStats(); continue; }
           const pct = (pred / s.last - 1) * 100;
