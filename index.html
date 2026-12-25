@@ -171,7 +171,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.19";
+const BUILD = "2026-12-25.20";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -747,6 +747,8 @@ async function scan() {
           } catch (e) {
             loaded[k] = { ...s, err: e.message || "데이터 실패" };
           }
+          ST.done++; ST.fetched = (ST.fetched || 0) + 1;
+          if (ST.fetched % 3 === 0) bumpStats();
         }
       });
       await Promise.all(workers);
@@ -764,7 +766,6 @@ async function scan() {
       for (let k = 0; k < loaded.length; k++) {
         if (ST.stop) break;
         const s = loaded[k];
-        ST.done++;
         if (!s || s.err || !s.closes || s.closes.length < 120) {
           ST.fail++;
           bumpStats();
