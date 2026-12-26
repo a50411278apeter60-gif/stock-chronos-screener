@@ -194,7 +194,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.16";
+const BUILD = "2026-12-26.17";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -887,7 +887,7 @@ async function scan() {
     ST.total = uni.length;
     $("pillData").innerHTML = `data <b>${ST.market}</b> ${ST.total}종목`;
     $("pillData").className = "pill ok";
-    log(`${ST.market} ${ST.total}종목 스캔 시작 · 기준일 ${ymd(ST.baseDate)} · 목표일 ${targetLabel()} (5영업일 예측) · 목표 +${ST.threshold}%`, "ok");
+    log(`${ST.market} ${ST.total}종목 스캔 시작 · 기준일 ${ymd(ST.baseDate)} · 목표일 ${targetLabel()} (${bizDaysUntil(ymd(ST.baseDate), targetDate(ST.baseDate))}영업일 예측) · 목표 +${ST.threshold}%`, "ok");
     bumpStats();
 
     // 3) 1단계 · 전체 종목 주가 데이터를 먼저 모두 받는다
@@ -902,7 +902,13 @@ async function scan() {
         const s = uni[k];
         try {
           const rows = await fetchCloses(s.code, ST.market, ST.baseDate);
-          const n = Math.min(rows.length, CH_CTX);
+          // 캐시가 10년보다 길게 쌓여 있어도 문맥은 '기준일 - 10년' 이후 봉만 쓴다.
+          // (예전 사이트와 같은 창을 봐야 같은 종목·같은 목표일에 같은 예측값이 나온다)
+          const cut = ymd(new Date(ST.baseDate.getFullYear() - 10, ST.baseDate.getMonth(), ST.baseDate.getDate()));
+          let from = 0;
+          while (from < rows.length && rows[from].d < cut) from++;
+          const win = rows.length - from;
+          const n = Math.min(win > 120 ? win : rows.length, CH_CTX);
           const arr = new Float32Array(n);          // 숫자 배열(8바이트) 대신 4바이트로 저장해 램 절감
           for (let i = 0; i < n; i++) arr[i] = rows[rows.length - n + i].c;
           loaded[k] = { code: s.code, name: s.name, closes: arr, last: rows[rows.length - 1].c, lastD: rows[rows.length - 1].d };
