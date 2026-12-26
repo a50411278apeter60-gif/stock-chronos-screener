@@ -171,7 +171,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.03";
+const BUILD = "2026-12-26.04";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -635,6 +635,7 @@ async function ensureSession(setState, size) {
     try { const c = await caches.open(cacheName); await c.put(url, new Response(buf)); } catch (e) {}
   }
   setState("예측 엔진 준비 중…", 6);
+  await new Promise((r) => setTimeout(r, 60));   // 진행 표시를 먼저 그린 뒤 무거운 작업을 시작
   CH_SESS[sz] = await ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
   buf = null;
   $("pillModel").innerHTML = `상태 <b>준비 완료 (${sz})</b>`;
@@ -868,7 +869,8 @@ $("segMarket").addEventListener("click", (e) => {
 
 // 화면 준비 후 조용히 미리 받아 두기: 모델 + 종목 목록 + 앞쪽 종목 시세
 async function prefetchAll() {
-  ensureSession(() => {}).catch(() => {});
+  // 모델은 페이지를 열 때 미리 만들지 않는다. 513MB 세션 생성이 메인 스레드를 막아 랙이 생긴다.
+  // 스캔을 시작했을 때만 불러온다.
   let uni = [];
   try { uni = await loadUniverse(ST.market || "KOSPI", Number($("scope").value) || 500, () => {}); } catch (e) { return; }
   const dv = $("baseDate").value;
