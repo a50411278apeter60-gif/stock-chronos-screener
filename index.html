@@ -194,7 +194,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.14";
+const BUILD = "2026-12-26.15";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -218,6 +218,22 @@ function targetDate(base) {
   const d = new Date((base || new Date()).getTime());
   d.setDate(d.getDate() + 7);
   return d;
+}
+// 목표일까지의 영업일 수를 '마지막 봉 날짜'부터 센다(예전 사이트와 같은 규칙).
+// 기준일(주말·휴일일 수 있음)부터 세면 같은 목표일인데 스텝 수가 달라져 예측값이 어긋난다.
+function bizDaysUntil(lastYmd, target) {
+  if (!lastYmd || String(lastYmd).length !== 8) return 5;
+  let d = new Date(+lastYmd.slice(0, 4), +lastYmd.slice(4, 6) - 1, +lastYmd.slice(6, 8));
+  const end = new Date(target.getTime());
+  let n = 0;
+  while (n < 60) {
+    d = new Date(d.getTime() + 86400000);
+    const wd = d.getDay();
+    if (wd === 0 || wd === 6) continue;
+    n++;
+    if (d.getTime() >= end.getTime()) break;
+  }
+  return Math.max(1, n);
 }
 function targetLabel() {
   const b = $("baseDate") && $("baseDate").value ? new Date($("baseDate").value + "T00:00:00") : null;
@@ -889,7 +905,7 @@ async function scan() {
           const n = Math.min(rows.length, CH_CTX);
           const arr = new Float32Array(n);          // 숫자 배열(8바이트) 대신 4바이트로 저장해 램 절감
           for (let i = 0; i < n; i++) arr[i] = rows[rows.length - n + i].c;
-          loaded[k] = { code: s.code, name: s.name, closes: arr, last: rows[rows.length - 1].c };
+          loaded[k] = { code: s.code, name: s.name, closes: arr, last: rows[rows.length - 1].c, lastD: rows[rows.length - 1].d };
         } catch (e) {
           const msg = e && e.message ? e.message : "데이터 실패";
           // 상장폐지·신규상장 등 원래 가격이 없는 종목은 '실패'가 아니라 '제외'로 센다
@@ -930,9 +946,13 @@ async function scan() {
       const chunk = loaded.slice(k0, Math.min(k0 + PRED_B, loaded.length));
       const ok = chunk.map((s) => !!(s && !s.err && s.closes && s.closes.length >= 120));
       const ready = chunk.filter((s, i) => ok[i]);
+      const tgt = targetDate(ST.baseDate || new Date());
+      const hs = new Map();
+      ready.forEach((s) => hs.set(s.code, bizDaysUntil(s.lastD, tgt)));
+      const hMax = ready.reduce((a, s) => Math.max(a, hs.get(s.code) || 5), 1);
       let paths = null;
       if (ready.length > 1) {
-        try { await yieldUI(); paths = await predictMany(ready, 5, ST.size); }
+        try { await yieldUI(); paths = await predictMany(ready, hMax, ST.size); }
         catch (e) { paths = null; }   // 배치가 안 되면 아래에서 한 종목씩 처리
       }
       let pi = 0;
@@ -945,8 +965,9 @@ async function scan() {
         } else {
           try {
             let pred = NaN;
-            if (paths && paths[pi]) { pred = paths[pi][4]; pi++; }
-            else { await yieldUI(); pred = (await predictPath(s.closes, 5, ST.size))[4]; }
+            const hh = hs.get(s.code) || 5;
+            if (paths && paths[pi] && paths[pi][hh - 1] != null) { pred = paths[pi][hh - 1]; pi++; }
+            else { await yieldUI(); pred = (await predictPath(s.closes, hh, ST.size))[hh - 1]; }
             if (!Number.isFinite(pred) || !Number.isFinite(s.last) || s.last <= 0) {
               ST.fail++;
               if (!ST.predErrShown) { ST.predErrShown = 1; log(`예측 실패 예: ${s.name} · last=${s.last}`, "warn"); }
