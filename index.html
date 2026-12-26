@@ -171,7 +171,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.07";
+const BUILD = "2026-12-26.08";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -645,6 +645,41 @@ async function ensureSession(setState, size) {
   return CH_SESS[sz];
 }
 
+// 여러 종목을 한 번에 넣어 추론한다(배치 차원). 실패하면 호출부에서 단일 추론으로 되돌아간다.
+async function predictMany(list, steps, size) {
+  const sess = await ensureSession(() => {}, size);
+  const B = list.length;
+  if (!B) return [];
+  let L = 1e9;
+  for (const x of list) L = Math.min(L, x.closes.length);
+  L = Math.max(16, Math.floor(Math.min(L, CH_CTX) / 16) * 16);
+  const ctx = new Float32Array(B * L);
+  for (let b = 0; b < B; b++) {
+    const c = list[b].closes;
+    for (let i = 0; i < L; i++) ctx[b * L + i] = c[c.length - L + i];
+  }
+  const gid = new BigInt64Array(B);
+  const feeds = {
+    context: new ort.Tensor("float32", ctx, [B, L]),
+    group_ids: new ort.Tensor("int64", gid, [B]),
+    attention_mask: new ort.Tensor("float32", new Float32Array(B * L).fill(1), [B, L]),
+    future_covariates: new ort.Tensor("float32", new Float32Array(B * CH_H), [B, CH_H]),
+    future_covariates_mask: new ort.Tensor("float32", new Float32Array(B * CH_H), [B, CH_H]),
+    text_embeds: new ort.Tensor("float32", new Float32Array(B * CH_TEXT), [B, 1, CH_TEXT]),
+    text_mask: new ort.Tensor("float32", new Float32Array(B), [B, 1]),
+  };
+  const out = await sess.run(feeds);
+  const q = out[Object.keys(out)[0]];
+  const per = q.dims[2];
+  const rows = q.dims[0];
+  const res = [];
+  for (let b = 0; b < Math.min(B, rows); b++) {
+    const one = [];
+    for (let t = 1; t <= steps; t++) one.push(q.data[b * 103 * per + CH_Q50 * per + (t - 1)]);
+    res.push(one);
+  }
+  return res;
+}
 async function predictPath(closes, steps, size) {
   const sess = await ensureSession(() => {}, size);
   // 이 모델은 문맥 길이가 패치 크기(16)의 배수여야 한다. 아니면 추론이 실패한다.
@@ -764,6 +799,7 @@ async function scan() {
     // 3) 1단계 · 전체 종목 주가 데이터를 먼저 모두 받는다
     setState(`데이터 수집 · ${uni.length}종목`, 8);
     const loaded = new Array(uni.length);
+    ST.skip = 0;
     let cursor = 0;
     const workers = Array.from({ length: Math.min(FETCH_CONC * 2, uni.length) }, async () => {
       while (cursor < uni.length) {
@@ -772,11 +808,18 @@ async function scan() {
         const s = uni[k];
         try {
           const rows = await fetchCloses(s.code, ST.market, ST.baseDate);
-          loaded[k] = { ...s, closes: rows.map((x) => x.c), last: rows[rows.length - 1].c };
+          const n = Math.min(rows.length, CH_CTX);
+          const arr = new Float32Array(n);          // 숫자 배열(8바이트) 대신 4바이트로 저장해 램 절감
+          for (let i = 0; i < n; i++) arr[i] = rows[rows.length - n + i].c;
+          loaded[k] = { ...s, closes: arr, last: rows[rows.length - 1].c };
         } catch (e) {
-          loaded[k] = { ...s, err: e.message || "데이터 실패" };
+          const msg = e && e.message ? e.message : "데이터 실패";
+          // 상장폐지·신규상장 등 원래 가격이 없는 종목은 '실패'가 아니라 '제외'로 센다
+          const skip = /가격 없음|종목 없음|데이터 없음|형식 오류/.test(msg);
+          loaded[k] = { ...s, err: msg, skip };
         }
         ST.fetched = (ST.fetched || 0) + 1;
+        ST.done = ST.fetched;                        // 수집 중에도 진행 표시가 함께 올라가게
         if (ST.fetched % 5 === 0) bumpStats();
         $("prog").style.width = clamp(8 + (ST.fetched / ST.total) * 47, 0, 55) + "%";
       }
@@ -784,66 +827,76 @@ async function scan() {
     await Promise.all(workers);
     ST.done = ST.fetched || 0;
     {
-      const bad = loaded.filter((x) => x && x.err);
+      const skipped = loaded.filter((x) => x && x.err && x.skip).length;
+      const bad = loaded.filter((x) => x && x.err && !x.skip);
+      ST.skip = skipped;
       if (bad.length) {
         const why = {};
         bad.forEach((x) => { why[x.err] = (why[x.err] || 0) + 1; });
         const top = Object.entries(why).sort((a, b) => b[1] - a[1])[0];
-        log(`데이터 실패 ${bad.length}/${loaded.length} · 대표 원인: ${top[0]} (${top[1]}건)`, "warn");
-        $("hintState").textContent = `데이터 실패 ${bad.length}/${loaded.length} · ${top[0]}`;
-      } else {
-        log(`데이터 수집 완료 · ${loaded.length}종목 · 이제 예측을 시작합니다`, "ok");
+        log(`데이터 실패 ${bad.length}건 · 대표 원인: ${top[0]} (${top[1]}건)`, "warn");
       }
+      log(`데이터 수집 완료 · ${loaded.length}종목${skipped ? ` · 가격 없음 ${skipped}종목 제외` : ""} · 이제 예측을 시작합니다`, "ok");
+      $("hintState").textContent = `데이터 ${loaded.length}종목 준비${skipped ? ` (제외 ${skipped})` : ""} · 예측 시작`;
     }
     renderResults();
     updateRam();
     bumpStats();
 
-    // 4) 2단계 · 모아둔 데이터로 전 종목 예측
+    // 4) 2단계 · 모아둔 데이터로 전 종목 예측 (여러 종목을 한 번에 추론해 속도를 높인다)
     setState(`예측 0/${loaded.length}`, 55);
-    for (let k = 0; k < loaded.length; k++) {
+    const PRED_B = 8;
+    for (let k0 = 0; k0 < loaded.length; k0 += PRED_B) {
       if (ST.stop) { log("사용자 중지", "warn"); break; }
-      const s = loaded[k];
-      if (!s || s.err || !s.closes || s.closes.length < 120) {
-        ST.fail++;
-        ST.done = Math.round(((k + 1) / loaded.length) * ST.total);
-        bumpStats();
-        continue;
+      const chunk = loaded.slice(k0, Math.min(k0 + PRED_B, loaded.length));
+      const ok = chunk.map((s) => !!(s && !s.err && s.closes && s.closes.length >= 120));
+      const ready = chunk.filter((s, i) => ok[i]);
+      let paths = null;
+      if (ready.length > 1) {
+        try { await yieldUI(); paths = await predictMany(ready, 5, ST.size); }
+        catch (e) { paths = null; }   // 배치가 안 되면 아래에서 한 종목씩 처리
       }
-      try {
-        await yieldUI();
-        const path = await predictPath(s.closes, 5, ST.size);
-        const pred = path[4];
-        if (!Number.isFinite(pred) || !Number.isFinite(s.last) || s.last <= 0) {
-          ST.fail++;
-          if (!ST.predErrShown) { ST.predErrShown = 1; log(`예측 실패 예: ${s.name} · pred=${pred} · last=${s.last} · 봉 ${s.closes.length}`, "warn"); }
+      let pi = 0;
+      for (let i = 0; i < chunk.length; i++) {
+        const s = chunk[i];
+        const k = k0 + i;
+        if (!ok[i]) {
+          if (s && s.err && s.skip) ST.skip = (ST.skip || 0) + 1;
+          else ST.fail++;
         } else {
-          const pct = (pred / s.last - 1) * 100;
-          ST.results.push({ code: s.code, name: s.name, last: s.last, pred, pct });
-          if (pct >= ST.threshold) {
-            ST.pass++;
-            log(`통과 ${s.name} (${s.code}) ${fmtPrice(s.last)} → ${fmtPrice(pred)} (${fmtPct(pct)})`, "ok");
-            scheduleRender();
+          try {
+            let pred = NaN;
+            if (paths && paths[pi]) { pred = paths[pi][4]; pi++; }
+            else { await yieldUI(); pred = (await predictPath(s.closes, 5, ST.size))[4]; }
+            if (!Number.isFinite(pred) || !Number.isFinite(s.last) || s.last <= 0) {
+              ST.fail++;
+              if (!ST.predErrShown) { ST.predErrShown = 1; log(`예측 실패 예: ${s.name} · last=${s.last}`, "warn"); }
+            } else {
+              const pct = (pred / s.last - 1) * 100;
+              ST.results.push({ code: s.code, name: s.name, last: s.last, pred, pct });
+              if (pct >= ST.threshold) {
+                ST.pass++;
+                log(`통과 ${s.name} (${s.code}) ${fmtPrice(s.last)} → ${fmtPrice(pred)} (${fmtPct(pct)})`, "ok");
+                scheduleRender();
+              }
+            }
+          } catch (e) {
+            ST.fail++;
+            if (!ST.predErrShown) { ST.predErrShown = 1; log(`예측 오류 예: ${s && s.name} · ${e && e.message ? e.message : e}`, "err"); }
           }
         }
-        await yieldUI();
-      } catch (e) {
-        ST.fail++;
-        if (!ST.predErrShown) { ST.predErrShown = 1; log(`예측 오류 예: ${s && s.name} · ${e && e.message ? e.message : e} · 봉 ${s && s.closes ? s.closes.length : 0}`, "err"); }
+        ST.done = Math.round(((k + 1) / loaded.length) * ST.total);
       }
-      ST.done = Math.round(((k + 1) / loaded.length) * ST.total);
       bumpStats();
-      if (k % 5 === 0 || k === loaded.length - 1) {
-        setState(`예측 ${k + 1}/${loaded.length}`, 55);
-        $("prog").style.width = clamp(55 + ((k + 1) / loaded.length) * 44, 55, 99) + "%";
-        renderResults();
-        updateRam();
-      }
+      setState(`예측 ${Math.min(k0 + PRED_B, loaded.length)}/${loaded.length}`, 55);
+      $("prog").style.width = clamp(55 + (Math.min(k0 + PRED_B, loaded.length) / loaded.length) * 44, 55, 99) + "%";
+      renderResults();
+      updateRam();
     }
 
     setState(ST.stop ? "중지됨" : "스캔 완료", 100);
     $("tagState").textContent = ST.stop ? "중지" : "완료";
-    log(`스캔 끝 · ${ST.done}종목 처리 · 통과 ${ST.pass} · 실패 ${ST.fail} · ${Math.round((performance.now() - ST.t0) / 1000)}초`, "ok");
+    log(`스캔 끝 · ${ST.total}종목 · 통과 ${ST.pass} · 실패 ${ST.fail}${ST.skip ? ` · 제외 ${ST.skip}` : ""} · ${Math.round((performance.now() - ST.t0) / 1000)}초`, "ok");
   } catch (e) {
     log("오류: " + (e && e.message ? e.message : String(e)), "err");
     setState("실패: " + (e && e.message ? e.message : "알 수 없는 오류"));
