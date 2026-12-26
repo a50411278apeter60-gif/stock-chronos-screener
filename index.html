@@ -186,7 +186,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.11";
+const BUILD = "2026-12-26.12";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -225,7 +225,9 @@ function syncTargetLabel() {
 function updateRam() {
   try {
     const m = performance.memory;
-    $("pillRam").innerHTML = m ? `RAM <b>${Math.round(m.usedJSHeapSize / 1048576)}MB</b>` : "RAM —";
+    const heap = m ? m.usedJSHeapSize / 1048576 : 0;
+    const model = Object.keys(CH_SESS || {}).reduce((a, k) => a + (CH_SESS[k] ? (CH_MB[k] || 0) : 0), 0);
+    $("pillRam").innerHTML = m ? `RAM <b>${Math.round(heap + model)}MB</b>${model ? ` <small>(모델 ${model}MB 포함)</small>` : ""}` : "RAM —";
   } catch (e) {}
 }
 
@@ -533,11 +535,11 @@ async function fetchCloses(code, market, baseDate) {
     const cutoff = ymd(new Date(baseDate.getTime() - 10 * 86400000));
     if (upto.length > 120 && lastD && lastD >= cutoff) {
       // 지난 봉은 다시 받아도 값이 같다. 기간 제한 없이 그대로 재사용한다.
-      CLOSE_CACHE.set(ck, upto); return upto;
+      closeCacheSet(ck, upto); return upto;
     }
   }
   const got = await fetchClosesRaw(code, market, baseDate, have);
-  CLOSE_CACHE.set(ck, cut(got));
+  closeCacheSet(ck, cut(got));
   const keep = (have && have.length > got.length) ? mergeBars(have, got) : got;
   await cachePutCloses("t|" + code, { v: keep, t: Date.now(), fresh: true });
   return cut(got);
@@ -636,7 +638,9 @@ async function ensureSession(setState, size) {
     await loadScriptOnce(ORT_CDN);
   }
   try {
-    const cores = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    const mem = navigator.deviceMemory || 4;                       // GB (근사값)
+    const cap = mem <= 2 ? 1 : mem <= 4 ? 2 : 4;                   // 램이 작은 기기는 스레드를 줄인다
+    const cores = Math.max(1, Math.min(cap, (navigator.hardwareConcurrency || 2) - 1));
     ort.env.wasm.numThreads = window.crossOriginIsolated ? cores : 1;
     ort.env.wasm.simd = true;
     log(`추론 스레드 ${ort.env.wasm.numThreads}개${window.crossOriginIsolated ? "" : " (격리 꺼짐)"}`, "mut");
@@ -658,13 +662,14 @@ async function ensureSession(setState, size) {
   }
   setState("예측 엔진 준비 중…", 6);
   await new Promise((r) => setTimeout(r, 60));   // 진행 표시를 먼저 그린 뒤 무거운 작업을 시작
-  CH_SESS[sz] = await ort.InferenceSession.create(buf, {
+  CH_SESS[sz] = await ort.InferenceSession.create(new Uint8Array(buf), {
     executionProviders: ["wasm"],
     graphOptimizationLevel: "all",
     enableCpuMemArena: false,     // 추론 때마다 늘어나는 메모리 풀을 만들지 않는다
     enableMemPattern: false,
   });
   buf = null;
+  try { if (window.gc) window.gc(); } catch (e) {}
   $("pillModel").innerHTML = `상태 <b>준비 완료 (${sz})</b>`;
   $("pillModel").className = "pill ok";
   log(`모델 준비 완료 (${sz})`, "ok");
@@ -739,7 +744,12 @@ const ST = {
 };
 const BATCH = 40;        // 사용자 요청: 40개씩 묶어 병렬 처리
 let FETCH_CONC = 32;     // 배치 안에서 동시에 받는 데이터 요청 수
-const CLOSE_CACHE = new Map();   // code|기준일 → closes (같은 세션 재스캔은 즉시)
+const CLOSE_CACHE = new Map();   // code|기준일 → closes (최근 것만 램에 둔다. 전부는 IndexedDB에 있다)
+const CLOSE_CACHE_MAX = 48;
+function closeCacheSet(k, v) {
+  CLOSE_CACHE.set(k, v);
+  while (CLOSE_CACHE.size > CLOSE_CACHE_MAX) CLOSE_CACHE.delete(CLOSE_CACHE.keys().next().value);
+}
 
 function setState(text, pct) {
   $("hintState").textContent = text;
@@ -838,7 +848,7 @@ async function scan() {
           const n = Math.min(rows.length, CH_CTX);
           const arr = new Float32Array(n);          // 숫자 배열(8바이트) 대신 4바이트로 저장해 램 절감
           for (let i = 0; i < n; i++) arr[i] = rows[rows.length - n + i].c;
-          loaded[k] = { ...s, closes: arr, last: rows[rows.length - 1].c };
+          loaded[k] = { code: s.code, name: s.name, closes: arr, last: rows[rows.length - 1].c };
         } catch (e) {
           const msg = e && e.message ? e.message : "데이터 실패";
           // 상장폐지·신규상장 등 원래 가격이 없는 종목은 '실패'가 아니라 '제외'로 센다
@@ -872,7 +882,8 @@ async function scan() {
 
     // 4) 2단계 · 모아둔 데이터로 전 종목 예측 (여러 종목을 한 번에 추론해 속도를 높인다)
     setState(`예측 0/${loaded.length}`, 55);
-    const PRED_B = 8;
+    // 배치가 클수록 중간 텐서가 커진다. 램이 작은 기기는 4, 보통은 6, 넉넉하면 8.
+    const PRED_B = (navigator.deviceMemory || 4) <= 2 ? 4 : (navigator.deviceMemory || 4) <= 4 ? 6 : 8;
     for (let k0 = 0; k0 < loaded.length; k0 += PRED_B) {
       if (ST.stop) { log("사용자 중지", "warn"); break; }
       const chunk = loaded.slice(k0, Math.min(k0 + PRED_B, loaded.length));
@@ -900,7 +911,7 @@ async function scan() {
               if (!ST.predErrShown) { ST.predErrShown = 1; log(`예측 실패 예: ${s.name} · last=${s.last}`, "warn"); }
             } else {
               const pct = (pred / s.last - 1) * 100;
-              ST.results.push({ code: s.code, name: s.name, last: s.last, pred, pct });
+              if (pct >= ST.threshold - 20) ST.results.push({ code: s.code, name: s.name, last: s.last, pred, pct });
               if (pct >= ST.threshold) {
                 ST.pass++;
                 log(`통과 ${s.name} (${s.code}) ${fmtPrice(s.last)} → ${fmtPrice(pred)} (${fmtPct(pct)})`, "ok");
@@ -913,6 +924,7 @@ async function scan() {
           }
         }
         ST.done = Math.round(((k + 1) / loaded.length) * ST.total);
+        if (s) { s.closes = null; }          // 예측이 끝난 종목의 종가 배열을 즉시 해제
       }
       bumpStats();
       setState(`예측 ${Math.min(k0 + PRED_B, loaded.length)}/${loaded.length}`, 55);
