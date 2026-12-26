@@ -171,7 +171,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.04";
+const BUILD = "2026-12-26.05";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -876,14 +876,16 @@ async function prefetchAll() {
   const dv = $("baseDate").value;
   if (!dv) return;
   const base = new Date(dv + "T00:00:00");
-  const head = uni.slice(0, 40);
+  // 워커 프록시가 있으면 미리 받을 수 있는 양을 크게 늘린다(네트워크만 사용, 화면 랙 없음)
+  const warmCap = WORKER ? Math.min(uni.length, Math.max(Number($("scope").value) || 40, 160)) : 40;
+  const head = uni.slice(0, warmCap);
   let idx = 0, done = 0;
-  const workers = Array.from({ length: 4 }, async () => {
+  const workers = Array.from({ length: WORKER ? 12 : 4 }, async () => {
     while (idx < head.length && !ST.running && !ST.prefetchStop) {
       const it = head[idx++];
       try { await fetchCloses(it.code, ST.market || "KOSPI", base); } catch (e) {}
       done++;
-      if (done % 40 === 0) log(`미리 받는 중 ${done}/${head.length}종목`, "mut");
+      if (done % 20 === 0 || done === head.length) log(`미리 받는 중 ${done}/${head.length}종목`, "mut");
     }
   });
   await Promise.all(workers);
