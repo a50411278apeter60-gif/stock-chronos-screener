@@ -171,7 +171,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.06";
+const BUILD = "2026-12-26.07";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -244,7 +244,7 @@ function pickJson(text) {
 }
 // 프록시별 동시 요청 상한 + 429/5xx 쿨다운 스케줄러
 const PROXY_LIMIT = 3;        // 기본 프록시 동시 요청 상한
-const PROXY_LIMITS = { jina: 16, worker: 48 };   // jina는 10개 동시 요청이 모두 성공함
+const PROXY_LIMITS = { jina: 16, worker: 96 };   // jina는 10개 동시 요청이 모두 성공함
 const PROXY_COOL = 8000;      // 429/5xx 뒤 쉬는 시간(ms)
 const PS = {};
 // 프록시별 분당 허용량(관측값). 토큰이 없으면 기다렸다가 보낸다 → 429 폭주 제거
