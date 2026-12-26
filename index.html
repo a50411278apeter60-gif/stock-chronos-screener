@@ -186,7 +186,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.12";
+const BUILD = "2026-12-26.13";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -633,6 +633,13 @@ function loadScriptOnce(src) {
 async function ensureSession(setState, size) {
   const sz = CH_SIZES.includes(size) ? size : chSize();
   if (CH_SESS[sz]) return CH_SESS[sz];
+  // 다른 크기의 세션이 남아 있으면 먼저 해제한다(가중치가 두 벌 올라가지 않게)
+  for (const k of Object.keys(CH_SESS)) {
+    if (k !== sz && CH_SESS[k]) {
+      try { await CH_SESS[k].release(); } catch (e) {}
+      delete CH_SESS[k];
+    }
+  }
   if (!window.ort) {
     setState("예측 엔진 불러오는 중…", 2);
     await loadScriptOnce(ORT_CDN);
@@ -933,6 +940,7 @@ async function scan() {
       updateRam();
     }
 
+    try { CLOSE_CACHE.clear(); } catch (e) {}      // 램 캐시 비우기(디스크 캐시는 그대로)
     setState(ST.stop ? "중지됨" : "스캔 완료", 100);
     $("tagState").textContent = ST.stop ? "중지" : "완료";
     log(`스캔 끝 · ${ST.total}종목 · 통과 ${ST.pass} · 실패 ${ST.fail}${ST.skip ? ` · 제외 ${ST.skip}` : ""} · ${Math.round((performance.now() - ST.t0) / 1000)}초`, "ok");
