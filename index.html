@@ -168,10 +168,25 @@
   <footer>build <span id="buildNo">—</span> · Chronos-3 ONNX · GitHub Pages</footer>
 </div>
 
+<script>
+// 멀티스레드 추론을 위해 교차 출처 격리를 켠다(서비스워커). 처음 한 번만 새로고침된다.
+(function () {
+  if (window.crossOriginIsolated || !("serviceWorker" in navigator)) return;
+  if (sessionStorage.getItem("coi_tried") === "1") return;
+  navigator.serviceWorker.register("coi-sw.js").then((reg) => {
+    sessionStorage.setItem("coi_tried", "1");
+    const go = () => location.reload();
+    if (reg.active && !navigator.serviceWorker.controller) go();
+    else reg.addEventListener("updatefound", () => {
+      const w = reg.installing; if (w) w.addEventListener("statechange", () => { if (w.state === "activated") go(); });
+    });
+  }).catch(() => {});
+})();
+</script>
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.10";
+const BUILD = "2026-12-26.11";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -620,7 +635,12 @@ async function ensureSession(setState, size) {
     setState("예측 엔진 불러오는 중…", 2);
     await loadScriptOnce(ORT_CDN);
   }
-  try { ort.env.wasm.numThreads = 1; } catch (e) {}
+  try {
+    const cores = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+    ort.env.wasm.numThreads = window.crossOriginIsolated ? cores : 1;
+    ort.env.wasm.simd = true;
+    log(`추론 스레드 ${ort.env.wasm.numThreads}개${window.crossOriginIsolated ? "" : " (격리 꺼짐)"}`, "mut");
+  } catch (e) {}
   const url = CH_URL(sz);
   const cacheName = "chronos3-" + sz + "-v1";
   let buf = null;
@@ -638,7 +658,12 @@ async function ensureSession(setState, size) {
   }
   setState("예측 엔진 준비 중…", 6);
   await new Promise((r) => setTimeout(r, 60));   // 진행 표시를 먼저 그린 뒤 무거운 작업을 시작
-  CH_SESS[sz] = await ort.InferenceSession.create(buf, { executionProviders: ["wasm"] });
+  CH_SESS[sz] = await ort.InferenceSession.create(buf, {
+    executionProviders: ["wasm"],
+    graphOptimizationLevel: "all",
+    enableCpuMemArena: false,     // 추론 때마다 늘어나는 메모리 풀을 만들지 않는다
+    enableMemPattern: false,
+  });
   buf = null;
   $("pillModel").innerHTML = `상태 <b>준비 완료 (${sz})</b>`;
   $("pillModel").className = "pill ok";
