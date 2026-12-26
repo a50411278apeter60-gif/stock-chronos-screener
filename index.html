@@ -109,6 +109,11 @@
         </select>
       </div>
       <div class="fld">
+        <label>데이터 프록시 (Cloudflare Worker · 선택)</label>
+        <input id="workerUrl" type="text" placeholder="https://내워커.workers.dev" autocomplete="off" spellcheck="false">
+        <div class="hint" id="workerHint">비워 두면 공용 프록시를 씁니다. 워커 주소를 넣으면 주가 데이터를 워커로만 받아 훨씬 빠릅니다.</div>
+      </div>
+      <div class="fld">
         <label>스캔 범위 (시가총액 순)</label>
         <select id="scope">
           <option value="40" selected>상위 40종목 (빠른 확인)</option>
@@ -170,7 +175,7 @@
 
 <script>
 "use strict";
-const BUILD = "2026-12-25.29";
+const BUILD = "2026-12-26.01";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -215,7 +220,20 @@ function updateRam() {
 
 /* ================= 프록시 ================= */
 // 네이버·야후는 브라우저 직접 호출이 막혀 있어(CORS) 프록시를 돌려 쓴다.
+// 사용자가 직접 배포한 Cloudflare Worker 주소(있으면 최우선, 한도 없음)
+function workerUrl() {
+  let w = "";
+  try { w = localStorage.getItem("sc_worker") || ""; } catch (e) {}
+  const q = new URLSearchParams(location.search).get("worker");
+  if (q) { w = q; try { localStorage.setItem("sc_worker", w); } catch (e) {} }
+  w = String(w || "").trim().replace(/\/+$/, "");
+  if (!w) return "";
+  if (!/^https?:\/\//i.test(w)) w = "https://" + w;
+  return w;
+}
+const WORKER = workerUrl();
 const PROXIES = [
+  ...(WORKER ? [{ name: "worker", build: (u) => WORKER + "/?url=" + encodeURIComponent(u) }] : []),
   { name: "jina", build: (u) => "https://r.jina.ai/" + u },
   { name: "allorigins", build: (u) => "https://api.allorigins.win/raw?url=" + encodeURIComponent(u) },
   { name: "allorigins-get", build: (u) => "https://api.allorigins.win/get?url=" + encodeURIComponent(u) },
@@ -240,11 +258,11 @@ function pickJson(text) {
 }
 // 프록시별 동시 요청 상한 + 429/5xx 쿨다운 스케줄러
 const PROXY_LIMIT = 3;        // 기본 프록시 동시 요청 상한
-const PROXY_LIMITS = { jina: 16 };   // jina는 10개 동시 요청이 모두 성공함
+const PROXY_LIMITS = { jina: 16, worker: 32 };   // jina는 10개 동시 요청이 모두 성공함
 const PROXY_COOL = 8000;      // 429/5xx 뒤 쉬는 시간(ms)
 const PS = {};
 // 프록시별 분당 허용량(관측값). 토큰이 없으면 기다렸다가 보낸다 → 429 폭주 제거
-const PROXY_RATE = { jina: 18, allorigins: 16, "allorigins-get": 16, codetabs: 6,
+const PROXY_RATE = { worker: 600, jina: 18, allorigins: 16, "allorigins-get": 16, codetabs: 6,
   "cors-eu": 6, whateverorigin: 6, thingproxy: 6, isomorphic: 6, workersdev: 6, corsproxy: 6, corslol: 6 };
 const BUCKETS = {};
 function bucket(name) {
@@ -913,6 +931,24 @@ $("btnStart").addEventListener("click", () => {
   scan();
 });
 $("btnStop").addEventListener("click", () => { ST.stop = true; log("중지 요청…", "warn"); });
+
+// Cloudflare Worker 주소: 입력하면 저장하고 새로고침 없이 바로 쓰도록 안내
+(function initWorkerField() {
+  const el = $("workerUrl");
+  if (!el) return;
+  try { el.value = localStorage.getItem("sc_worker") || ""; } catch (e) {}
+  if (WORKER) {
+    const h = $("workerHint");
+    if (h) h.textContent = "워커 사용 중 · 주가 데이터를 워커로만 받습니다";
+  }
+  const save = () => {
+    const v = String(el.value || "").trim();
+    try { if (v) localStorage.setItem("sc_worker", v); else localStorage.removeItem("sc_worker"); } catch (e) {}
+    log(v ? `워커 프록시 저장됨 · ${v} · 새로고침하면 적용됩니다` : "워커 주소를 지웠습니다 · 공용 프록시를 씁니다", "mut");
+  };
+  el.addEventListener("change", save);
+  el.addEventListener("blur", save);
+})();
 $("baseDate").addEventListener("change", syncTargetLabel);
 $("conc").addEventListener("change", () => { FETCH_CONC = Number($("conc").value) || 32; log(`동시 요청 ${FETCH_CONC}개`, "mut"); });
 $("onlyPass").addEventListener("change", renderResults);
