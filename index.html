@@ -1,3 +1,47 @@
+async function fetchClosesRaw(code, market, baseDate, have) {
+  const end = new Date(baseDate.getTime());
+  const start = new Date(baseDate.getTime());
+  start.setFullYear(start.getFullYear() - 10);
+  const merged = (fresh) => (have && have.length ? mergeBars(have, fresh) : fresh);
+  // 이미 저장된 데이터가 있으면 마지막 저장일 이후 구간만 받아 뒤에 붙인다(증분)
+  if (have && have.length > 120) {
+    const last = have[have.length - 1].d;
+    const lastDate = new Date(+last.slice(0, 4), +last.slice(4, 6) - 1, +last.slice(6, 8));
+    if (lastDate.getTime() >= end.getTime()) return have;         // 이미 기준일까지 있음
+    const from = new Date(lastDate.getTime() - 3 * 86400000);      // 경계 3일 겹쳐 받기
+    try {
+      const inc = await naverRange(code, from, end);
+      if (inc.length) return merged(inc);                          // 새 봉만 덧붙임
+    } catch (e) {}
+    try {
+      const all = await naverRange(code, start, end);              // 증분이 막히면 한 번만 전체
+      if (all.length >= 120) return merged(all);
+    } catch (e) {}
+  } else {
+    // 저장된 값이 없을 때만 10년 일봉을 한 번에 받는다(요청 수가 곧 프록시 한도)
+    try {
+      const all = await naverRange(code, start, end);
+      if (all.length >= 120) return all;
+    } catch (e) {}
+  }
+  // 2순위: 야후 차트 (이 경우에도 저장분과 합쳐서 오래된 봉을 잃지 않는다)
+  const sym = code + (market === "KOSDAQ" ? ".KQ" : ".KS");
+  const y = `https://query1.finance.yahoo.com/v8/finance/chart/${sym}?range=10y&interval=1d`;
+  const j = await fetchJson(y, 15000);
+  const r = j && j.chart && j.chart.result && j.chart.result[0];
+  if (!r || !r.timestamp) throw new Error("가격 없음");
+  const q = r.indicators.quote[0];
+  const out = [];
+  for (let i = 0; i < r.timestamp.length; i++) {
+    const c = q.close ? q.close[i] : null;
+    if (!Number.isFinite(c)) continue;
+    const d = new Date(r.timestamp[i] * 1000);
+    out.push({ d: ymd(d), c });
+  }
+  const m = merged(out);
+  if (m.length < 120) throw new Error("가격 없음");
+  return m;
+}
 <!doctype html>
 <html lang="ko">
 <head>
@@ -171,7 +215,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.08";
+const BUILD = "2026-12-26.09";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -516,13 +560,15 @@ async function fetchCloses(code, market, baseDate) {
     const upto = have ? cut(have) : [];
     const lastD = upto.length ? upto[upto.length - 1].d : "";
     const cutoff = ymd(new Date(baseDate.getTime() - 10 * 86400000));
-    if (upto.length > 120 && lastD && lastD >= cutoff && Date.now() - stored.t < 7 * 86400000) {
-      CLOSE_CACHE.set(ck, upto); return upto;   // 지난 봉은 바뀌지 않으므로 7일간 재사용
+    if (upto.length > 120 && lastD && lastD >= cutoff) {
+      // 지난 봉은 다시 받아도 값이 같다. 기간 제한 없이 그대로 재사용한다.
+      CLOSE_CACHE.set(ck, upto); return upto;
     }
   }
   const got = await fetchClosesRaw(code, market, baseDate, have);
   CLOSE_CACHE.set(ck, cut(got));
-  await cachePutCloses("t|" + code, { v: got, t: Date.now(), fresh: true });
+  const keep = (have && have.length > got.length) ? mergeBars(have, got) : got;
+  await cachePutCloses("t|" + code, { v: keep, t: Date.now(), fresh: true });
   return cut(got);
 }
 // 네이버 fchart 일봉(종가 포함 텍스트, 약 166KB/10년)을 받아 {d,c} 배열로
