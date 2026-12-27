@@ -194,7 +194,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.22";
+const BUILD = "2026-12-26.23";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -673,6 +673,7 @@ const CH_TEXT = 1024;
 const CH_CTX = 2560;        // 문맥 10년(연 252거래일 × 10)
 const CH_SESS = {};
 
+const ORT_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js";
 function loadScriptOnce(src) {
   return new Promise((res, rej) => {
     const el = document.createElement("script");
