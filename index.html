@@ -194,7 +194,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.19";
+const BUILD = "2026-12-26.20";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -565,7 +565,7 @@ async function fetchCloses(code, market, baseDate) {
   const ck = code + "|" + ymd(baseDate);
   if (CLOSE_CACHE.has(ck)) return CLOSE_CACHE.get(ck);
   // 저장 키는 종목 단위: 기준일이 달라도 이전에 받은 데이터를 재사용하고 부족분만 받는다
-  const stored = await cacheGetCloses("y|" + code);
+  const stored = await cacheGetCloses("n|" + code);
   let have = stored && stored.v ? stored.v : null;
   const baseStr = ymd(baseDate);
   // 기준일 이전 데이터만 사용(미래 봉이 섞이지 않도록)
@@ -582,7 +582,7 @@ async function fetchCloses(code, market, baseDate) {
   const got = await fetchClosesRaw(code, market, baseDate, have);
   closeCacheSet(ck, cut(got));
   const keep = (have && have.length > got.length) ? mergeBars(have, got) : got;
-  await cachePutCloses("y|" + code, { v: keep, t: Date.now(), fresh: true });
+  await cachePutCloses("n|" + code, { v: keep, t: Date.now(), fresh: true });
   return cut(got);
 }
 // 네이버 fchart 일봉(종가 포함 텍스트, 약 166KB/10년)을 받아 {d,c} 배열로
@@ -641,19 +641,19 @@ async function fetchClosesRaw(code, market, baseDate, have) {
   const merged = (fresh) => (have && have.length ? mergeBars(have, fresh) : fresh);
   const incr = !!(have && have.length > 120);
   if (incr && have[have.length - 1].d >= ymdUTC(end)) return have;
-  // 1순위: 야후 (예전 사이트와 같은 소스·같은 봉 수 → 같은 예측값)
-  try {
-    const y = await yahooRange(code, market, incr ? "1mo" : "10y");
-    const m = merged(y);
-    if (m.length >= 120) return m;
-  } catch (e) {}
-  // 2순위: 네이버 (야후에 없는 종목 보충)
   const from = incr
     ? new Date(+have[have.length - 1].d.slice(0, 4), +have[have.length - 1].d.slice(4, 6) - 1, +have[have.length - 1].d.slice(6, 8) - 3)
     : start;
+  // 1순위: 네이버 = 한국거래소 공식 종가
   try {
     const nv = await naverRange(code, from, end);
     const m = merged(nv);
+    if (m.length >= 120) return m;
+  } catch (e) {}
+  // 2순위: 야후 (네이버에 없는 종목 보충)
+  try {
+    const y = await yahooRange(code, market, incr ? "1mo" : "10y");
+    const m = merged(y);
     if (m.length >= 120) return m;
   } catch (e) {}
   throw new Error(incr ? "최신 봉 없음" : "가격 없음");
