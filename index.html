@@ -194,7 +194,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.21";
+const BUILD = "2026-12-26.22";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -662,6 +662,10 @@ function chSize() {
   const v = ($("chSize") && $("chSize").value) || "small";
   return CH_SIZES.includes(v) ? v : "small";
 }
+// 모델 크기 목록과 파일 주소(교체 과정에서 누락되어 복구)
+const CH_SIZES = ["tiny", "mini", "small", "base"];
+const CH_MB = { tiny: 76, mini: 141, small: 513, base: 1664 };
+const CH_URL = (sz) => `https://huggingface.co/OpenSTEF/chronos-3-onnx/resolve/main/chronos-3-${sz}/chronos-3-${sz}.onnx?download=true`;
 const DBG = /[?&]debug=1/.test(location.search);
 const CH_Q50 = 51;          // native_quantiles(103개)에서 0.5 위치
 const CH_H = 672;           // 16 × 42 패치
