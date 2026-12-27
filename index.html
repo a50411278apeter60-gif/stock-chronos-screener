@@ -194,7 +194,7 @@
 <script src="env.js"></script>
 <script>
 "use strict";
-const BUILD = "2026-12-26.20";
+const BUILD = "2026-12-26.21";
 const $ = (id) => document.getElementById(id);
 const logEl = $("log");
 function log(msg, kind) {
@@ -228,10 +228,10 @@ function bizDaysUntil(lastYmd, target) {
   let n = 0;
   while (n < 60) {
     d = new Date(d.getTime() + 86400000);
+    if (d.getTime() > end.getTime()) break;      // 목표일을 넘어가면 멈춘다(주말 목표일에서 하루 더 세지 않게)
     const wd = d.getDay();
     if (wd === 0 || wd === 6) continue;
     n++;
-    if (d.getTime() >= end.getTime()) break;
   }
   return Math.max(1, n);
 }
